@@ -1,15 +1,20 @@
-# Checklist Mail config
+# DNS and SMTP checklist
 
-- [ ] Ensure IP's PTR Record matches hostname/mailname
-  > `host <ip-addr>` should be the same than `<hostname>` 
-  
-- [ ] Ensure SPF Records are correct
-  > `@ IN TXT 180 v=spf1 mx ip4:<ip>/32 ip6:<ipv6>/128 -all` 
+- [ ] The public IP's PTR record matches `MAILNAME`; A/AAAA points back
+      to the SMTP IP.
+- [ ] MX records identify every public inbound mail server.
+- [ ] Exactly one SPF TXT record authorizes all outbound senders
+      (including any backup/relay that sends for your domain).
+      Example: `v=spf1 mx ip4:192.0.2.10 -all`.
+- [ ] With DKIM signing enabled, publish the startup log's public key at
+      `<selector>._domainkey.<domain>` for every sender domain.
+- [ ] Publish DMARC at `_dmarc.<domain>`. Start with `p=none`; use
+      `p=reject` after verifying alignment of legitimate senders.
+- [ ] Verify every backup MX adds an accurate Received header, preserves
+      the SMTP envelope as intended and filters spam at its first ingress.
+- [ ] Check that Postfix/Rspamd receive the real SMTP peer IP and that
+      DNSBL queries are accepted by the configured DNS resolver.
+- [ ] Verify TLS and SMTP/IMAP authentication on the published ports.
 
-- [ ] Ensure DKIM Records are correct
-  > The container prints the required public key on startup. Add it for each sender domain: `mail._domainkey.<domain> IN TXT "v=DKIM1; k=rsa; p=..."`
-
-- [ ] Ensure DMARC Records are correct
-  > `_dmarc IN TXT "v=DMARC1; p=none"` initially for testing. After SPF and DKIM are verified, change this to `p=reject`.
-
-- [ ] Ensure MX Records are correct
+On a failed configuration update, inspect the startup/service logs and
+`/data/log/errors.log`. See [README](../README.md) for diagnostic commands.

@@ -26,8 +26,6 @@ define("DEBUG", (bool)"%DEBUG?0%");
 
 define("ENABLE_LETSENCRYPT", (bool)"%ENABLE_LETSENCRYPT?0%");
 
-define("RBL_CLIENT", "%RBL_CLIENT?sbl-xbl.spamhaus.org;dnsbl.sorbs.net%");
-
 define("CONFIG_FILE", "%CONFIG_FILE?/data/mailtainer-cfg.yml%");
 
 define("ENABLE_DKIM", (bool)"%ENABLE_DKIM?0%");
