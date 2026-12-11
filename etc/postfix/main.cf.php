@@ -23,8 +23,6 @@ delay_warning_time = 2h
 readme_directory = no
 mail_spool_directory = /data/postfix
 
-content_filter=smtp-amavis:[127.0.0.1]:10024
-
 # Limit incoming mail to 100 MB
 message_size_limit = 102400000
 
@@ -34,8 +32,6 @@ smtpd_sasl_type = dovecot
 #   $postconf |grep queue_directory
 #   queue_directory = /var/spool/postfix
 smtpd_sasl_path = private/auth
-
-policy-spf_time_limit = 3600s
 
 
 # TLS parameters
@@ -83,16 +79,10 @@ smtpd_recipient_restrictions =
     permit_mynetworks
 	permit_sasl_authenticated
 	reject_unauth_destination
-	check_policy_service unix:private/policy-spf
 	reject_non_fqdn_sender
     reject_non_fqdn_recipient
     reject_unauth_pipelining
-    reject_unauth_destination
     reject_invalid_hostname
-<?php foreach(explode(";", RBL_CLIENT) as $cur): ?>
-<?php if ($cur === "") continue; ?>
-    reject_rbl_client <?= $cur ?>
-<?php endforeach; ?>
 
 ## Allow only MAIL FROM: Adresses listed in Aliases of this account
 smtpd_sender_login_maps = hash:/etc/postfix/virtual_aliases
@@ -142,12 +132,16 @@ virtual_alias_maps = hash:/etc/postfix/virtual_aliases
 
 #virtual_alias_domains = hash:/etc/postfix/virtual_aliases
 
-<?php if(defined("ENABLE_DKIM") && ENABLE_DKIM): ?>
-# DKIM signing/verification via OpenDKIM
-milter_default_action = accept
+# Rspamd scans before accepting SMTP DATA. Never accept unscanned mail on failure.
+milter_default_action = tempfail
 milter_protocol = 6
-smtpd_milters = inet:127.0.0.1:8891
-non_smtpd_milters = $smtpd_milters
+milter_content_timeout = 180s
+<?php if (defined("ENABLE_DKIM") && ENABLE_DKIM): ?>
+# OpenDKIM remains the outbound signer; Rspamd verifies inbound signatures.
+smtpd_milters = inet:127.0.0.1:11332, inet:127.0.0.1:8891
+<?php else: ?>
+smtpd_milters = inet:127.0.0.1:11332
 <?php endif; ?>
+non_smtpd_milters = $smtpd_milters
 
 
