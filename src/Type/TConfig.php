@@ -91,7 +91,7 @@ class TConfig
             if (!is_string($account['passwordHash'] ?? null) || $account['passwordHash'] === ''
                 || preg_match('/[\r\n]/', $account['passwordHash'])
             ) {
-                throw new \InvalidArgumentException("$at.passwordHash: expected a nonempty hash [REDACTED]");
+                throw new \InvalidArgumentException("$at.passwordHash: expected a nonempty hash; value=[REDACTED], type=" . get_debug_type($account['passwordHash'] ?? null));
             }
             $aliases = $account['aliases'] ?? [];
             if (!is_array($aliases) || array_values($aliases) !== $aliases) {
@@ -108,13 +108,13 @@ class TConfig
         if (!is_string($address) || substr_count($address, '@') !== 1
             || preg_match('/[\r\n\t ]/', $address)
         ) {
-            throw new \InvalidArgumentException("$at: expected an address with one @");
+            throw new \InvalidArgumentException("$at: expected an address with one @; type=" . get_debug_type($address));
         }
         [$local, $domain] = explode('@', $address, 2);
         if ((!$allowCatchAll && $local === '')
             || !filter_var($domain, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)
         ) {
-            throw new \InvalidArgumentException("$at: invalid local part or DNS domain");
+            throw new \InvalidArgumentException("$at: invalid local part or DNS domain; domain=" . (preg_match('/^[a-zA-Z0-9.-]{1,253}$/D', $domain) ? $domain : '[REDACTED]'));
         }
     }
 

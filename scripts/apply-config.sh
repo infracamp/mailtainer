@@ -26,8 +26,24 @@ fi
 
 run_step "validate configuration and domain DNS from $config_file" \
     /opt/src/bin/validata-domain-config.php
+render_args=(--autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc)
+if [[ "${MAILTAINER_RENDER_DEBUG:-0}" == 1 ]]; then
+    render_args+=(--debug)
+fi
 run_step "render $config_file using /opt/etc into /etc" \
-    /opt/vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc
+    /opt/vendor/bin/cloudtool "${render_args[@]}"
+
+# Catch package defaults or missing render output before invoking Dovecot.
+for key in dovecot_config_version dovecot_storage_version; do
+    template=/opt/etc/dovecot/dovecot.conf.php
+    target=/etc/dovecot/dovecot.conf
+    expected="$(grep -m1 -E "^${key}[[:space:]]*=" "$template" || true)"
+    actual="$(grep -m1 -E "^${key}[[:space:]]*=" "$target" 2>/dev/null || true)"
+    if [[ -z "$expected" || "$actual" != "$expected" ]]; then
+        log ERROR "render verification failed: template=$template target=$target key=$key expected=${expected:-[missing]} actual=${actual:-[missing]} config=$config_file; inspect cloudtool rendering (MAILTAINER_RENDER_DEBUG=1)"
+        exit 1
+    fi
+done
 
 # A concurrent write during generation must not be marked as applied.
 after="$(sha256sum < "$config_file")"

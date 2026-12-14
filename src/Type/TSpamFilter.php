@@ -27,16 +27,16 @@ class TSpamFilter
             $name = self::hostname($entry['name'] ?? null, "$key.name");
             $ip = $entry['ip'] ?? null;
             if (!is_string($ip) || filter_var($ip, FILTER_VALIDATE_IP) === false) {
-                throw new InvalidArgumentException("$key.ip: expected one IPv4 or IPv6 address");
+                throw new InvalidArgumentException("$key.ip: expected one IPv4 or IPv6 address; value=" . self::describeValue($ip));
             }
             $ip = inet_ntop(inet_pton($ip));
             if ($ip === '::' || $ip === '::1' || $ip === '0.0.0.0'
                 || str_starts_with($ip, '127.') || str_starts_with($ip, '::ffff:127.')
             ) {
-                throw new InvalidArgumentException("$key.ip: loopback/unspecified IP is not a trusted relay");
+                throw new InvalidArgumentException("$key.ip: loopback/unspecified IP is not a trusted relay; value=$ip");
             }
             if (isset($ips[$ip]) || isset($names[$name])) {
-                throw new InvalidArgumentException("$key: duplicate relay name or IP");
+                throw new InvalidArgumentException("$key: duplicate relay name or IP; name=$name ip=$ip");
             }
             $ips[$ip] = $names[$name] = true;
             $config->trustedRelays[] = [
@@ -87,7 +87,7 @@ class TSpamFilter
                 foreach ($checks as $j => $check) {
                     if (!in_array($check, ['spf', 'greylisting', 'ip_reputation'], true)) {
                         throw new InvalidArgumentException(
-                            "$key.disable_checks[$j]: expected spf, greylisting or ip_reputation"
+                            "$key.disable_checks[$j]: expected spf, greylisting or ip_reputation; value=" . self::describeValue($check)
                         );
                     }
                 }
@@ -117,7 +117,7 @@ class TSpamFilter
             if ((!is_int($score) && !is_float($score)) || !is_finite((float) $score)
                 || $score < -10 || $score >= 0
             ) {
-                throw new InvalidArgumentException("$key.score_adjustment: expected a negative score from -10 to 0");
+                throw new InvalidArgumentException("$key.score_adjustment: expected a negative score in [-10, 0); value=" . self::describeValue($score));
             }
             $config->exceptions[] = [
                 'name' => $name, 'sender_domain' => $domain, 'score_adjustment' => (float) $score,
@@ -153,9 +153,22 @@ class TSpamFilter
     {
         $flag = array_key_exists($key, $value) ? $value[$key] : $default;
         if (!is_bool($flag)) {
-            throw new InvalidArgumentException("$at.$key: expected true or false");
+            throw new InvalidArgumentException("$at.$key: expected true or false; value=" . self::describeValue($flag));
         }
         return $flag;
+    }
+
+    // Nur harmlose, klar erkennbare Werte ausgeben; beliebige Strings können Secrets enthalten.
+    private static function describeValue(mixed $value): string
+    {
+        if (is_bool($value) || is_int($value) || is_float($value) || $value === null) {
+            return var_export($value, true);
+        }
+        if (is_string($value) && (preg_match('/^[0-9a-fA-F:.]{1,64}$/D', $value)
+            || in_array($value, ['true', 'false', 'yes', 'no', 'on', 'off', 'reject', 'pass', 'clamav'], true))) {
+            return json_encode($value, JSON_THROW_ON_ERROR);
+        }
+        return is_string($value) ? '[REDACTED string, length=' . strlen($value) . ']' : get_debug_type($value);
     }
 
     private static function hostname(mixed $value, string $at): string
@@ -163,7 +176,7 @@ class TSpamFilter
         if (!is_string($value) || !filter_var($value, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)
             || filter_var($value, FILTER_VALIDATE_IP) !== false
         ) {
-            throw new InvalidArgumentException("$at: expected a DNS hostname without wildcard");
+            throw new InvalidArgumentException("$at: expected a DNS hostname without wildcard; value=" . self::describeValue($value));
         }
         return strtolower(rtrim($value, '.'));
     }

@@ -27,6 +27,7 @@ command:
     - "sudo -E scripts/apply-config.sh update"
 
   test:
+    - "php tests/unit.php"
     - "sudo -E scripts/startup.sh"
     - "sudo -E scripts/apply-config.sh force"
     - "sudo rspamadm configtest -c /etc/rspamd/rspamd.conf"

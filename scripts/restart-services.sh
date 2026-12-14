@@ -47,7 +47,8 @@ run_step "validate Rspamd configuration /etc/rspamd/rspamd.conf" \
 run_step "compile Postfix domains /etc/postfix/virtual_domains" postmap hash:/etc/postfix/virtual_domains
 run_step "compile Postfix aliases /etc/postfix/virtual_aliases" postmap hash:/etc/postfix/virtual_aliases
 run_step "validate Postfix configuration /etc/postfix/main.cf /etc/postfix/master.cf" postfix check
-run_step "validate Dovecot configuration /etc/dovecot/dovecot.conf" doveconf -n >/dev/null
+run_step "validate Dovecot configuration /etc/dovecot/dovecot.conf (template /opt/etc/dovecot/dovecot.conf.php; Dovecot $(dovecot --version))" \
+    doveconf -c /etc/dovecot/dovecot.conf -n >/dev/null
 
 run_step "restart syslog-ng; persistent logs /data/log" service syslog-ng restart
 run_step "start Redis /etc/redis/redis.conf (data /data/redis)" service redis-server start
@@ -67,3 +68,5 @@ chmod 0700 /var/spool/postfix/private
 run_step "restart Dovecot /etc/dovecot/dovecot.conf" service dovecot restart
 run_step "restart Postfix /etc/postfix/main.cf" service postfix restart
 run_step "check Postfix status" postfix status
+run_step "check Dovecot auth socket /var/spool/postfix/private/auth" test -S /var/spool/postfix/private/auth
+run_step "check Dovecot LMTP socket /var/spool/postfix/private/dovecot-lmtp" test -S /var/spool/postfix/private/dovecot-lmtp
