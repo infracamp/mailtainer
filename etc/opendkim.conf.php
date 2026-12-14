@@ -2,7 +2,7 @@
 Syslog                  yes
 SyslogSuccess           yes
 Canonicalization        relaxed/simple
-Mode                    sv
+Mode                    s
 Socket                  inet:8891@127.0.0.1
 PidFile                 /run/opendkim/opendkim.pid
 UserID                  opendkim:opendkim

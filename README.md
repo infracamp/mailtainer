@@ -1,132 +1,206 @@
-# Mailtainer - All In One Mailserver (IMAP/SMTP)
+# Mailtainer – IMAP/SMTP server
 
-A mailserver image build on Dovecot, Postfix, Amavis, ClamAV, Spamassassin, 
-Letsencrypt. 
+Postfix and Dovecot with Rspamd (SPF, DKIM, DMARC, ARC, reputation and
+Bayes), ClamAV, persistent Redis and optional ACME TLS and DKIM signing.
+All services run in one container; no extra public ports.
 
+## Installation
 
-
-## TL;DR;
-
-- Public available image - runs on docker or kubernetes
-    - [Demo docker-stackfile.yml](doc/mailtainer-compose.yml)
-- AllInOne Yaml Config File
-    - [Demo account-config.yml](doc/mailtainer-cfg.yml)
-- Out of the box support for Letsencrypt (SSL)
-- Setup & ready to go in 60 seconds
-
-## Deployment / Configuration
-
-
-
-
-```bash
-sudo apt-get install docker.io curl
-sudo mkdir /mailtainer_data
-sudo curl -o /mailtainer_data/mailtainer-cfg.yml https://raw.githubusercontent.com/infracamp/mailtainer/master/doc/mailtainer-cfg.yml
-sudo curl -o /mailtainer_data/mailtainer-compose.yml https://raw.githubusercontent.com/infracamp/mailtainer/master/doc/mailtainer-compose.yml
-
-## Adjust the files mailtainer-cfg.yml and mailtainer-compose.yml
-
-sudo docker swam init
-sudo docker stack deploy -c /mailtainer_data/mailtainer-compose.yml mailtainer  
-```
-
-Generating hashed passwords:
-
-```bash
-mkpasswd -m SHA-512 <password>
-```
-
-### Configuration
-
-| Environment Name | Default | Description |
-|------------------|-------------|---------|
-| `MAILNAME`       | --          | The hostname this server is running on                           |
-| `CONFIG_FILE`    | `/data/mailtainer-cfg.yml` | The path to the config file inside the container  |
-| `RBL_CLIENT`     | `sbl-xbl.spamhaus.org;dnsbl.sorbs.net` | RBL hosts |
-| `ENABLE_LETSENCRYPT` | 1   | Enable automatic acquiring / renewing of SSL certificates        |
-| `ENABLE_DKIM`        | 0   | Enable DKIM signing using OpenDKIM                               |
-| `DKIM_SELECTOR`      | `mail` | DKIM selector used for `<selector>._domainkey.<domain>`       |
-| `DKIM_PRIVATE_KEY_FILE` | `/run/secrets/dkim_private_key` | Path to the Docker secret containing the DKIM private key |
-| `DEBUG`              | 0   | Set to 1 to enable debug logging (may contain sensitive data)    |
-| `VALIDATION_ERROR`   | `fail` | `fail` aborts startup on invalid SPF/DKIM/DMARC, `ignore` only logs warnings and continues |
-
-### DKIM
-
-Enable DKIM signing with one Docker secret containing only the private key:
+1. Create a persistent data directory and copy the
+   [account configuration](doc/mailtainer-cfg.yml) and
+   [Swarm stack](doc/mailtainer-compose.yml) into it.
+2. Set the hostname, account addresses, password hashes, aliases and DNS
+   records. See the [DNS checklist](doc/checklist-mail-config.md).
+3. Generate an outbound DKIM key if signing is enabled:
 
 ```bash
 opendkim-genkey -b 2048 -s mail -d example.org
 docker secret create dkim_private_key mail.private
 ```
 
-Add the secret and environment variables to the service:
+Generate each password hash interactively using `mkpasswd -m SHA-512`;
+prefix the resulting hash with `{SHA512-CRYPT}` in the YAML file.
+
+```bash
+docker swarm init
+docker stack deploy -c /mailtainer_data/mailtainer-compose.yml mailtainer
+```
+
+Use a Swarm node with a public SMTP IP and host-mode port publishing.
+Keep Redis, Rspamd's administrative interfaces and ClamAV private.
+
+### Environment
+
+| Name | Default | Description |
+|---|---|---|
+| `MAILNAME` | required | Public SMTP hostname; must match DNS and TLS certificate |
+| `CONFIG_FILE` | `/data/mailtainer-cfg.yml` | YAML configuration inside the container |
+| `ENABLE_LETSENCRYPT` | `0` | Request TLS certificate using HTTP challenge |
+| `ENABLE_DKIM` | `0` | Sign outbound mail using OpenDKIM |
+| `DKIM_SELECTOR` | `mail` | Selector for the DNS DKIM record |
+| `DKIM_PRIVATE_KEY_FILE` | `/run/secrets/dkim_private_key` | Private RSA key mounted as a secret |
+| `VALIDATION_ERROR` | `fail` | `ignore` logs DNS validation errors without stopping startup; invalid YAML is always fatal |
+| `DEBUG` | `0` | Set to `1` for verbose Rspamd diagnostics; protect logs |
+
+### DNS and DKIM
+
+When DKIM signing is enabled, the public key is derived from the mounted
+private key on startup. Publish the logged TXT record for each sender domain.
+
+```text
+example.org.                TXT "v=spf1 mx -all"
+mail._domainkey.example.org. TXT "v=DKIM1; k=rsa; p=..."
+_dmarc.example.org.         TXT "v=DMARC1; p=reject"
+```
+
+Adjust SPF to authorize every actual outbound sender. Start with DMARC
+`p=none` while verifying legitimate senders and forwarding flows.
+
+Before applying YAML changes Mailtainer checks the SPF and DMARC TXT
+records of all configured mail domains and the matching DKIM public key
+when signing is enabled. Incoming DKIM verification is independent of
+`ENABLE_DKIM`.
+
+## Spam filtering
+
+The optional `spam_filter` block in the existing account YAML defaults
+to enabled filtering and automatic learning, with no exceptions.
+Rspamd scans mail during SMTP acceptance and sends the full message to
+ClamAV. SPF hard fails contribute to the score; they are not blanket
+SMTP rejects. Rspamd enforces published DMARC reject policies.
+
+| Default | Result |
+|---|---|
+| Score ≥ 4 | Greylist (temporary rejection) |
+| Score ≥ 6 | Add spam header |
+| Score ≥ 15 | Reject before SMTP acceptance |
+| Malware detected | Reject independently of spam score |
+| Virus scanner unavailable | Temporary rejection if otherwise accepted |
+
+Redis stores the global Bayes model and greylisting state in
+`/data/redis` with AOF persistence. Autolearning uses high-confidence
+spam (score ≥ 15 with spam verdict) and ham (score ≤ -2 with ham verdict);
+the classifier requires at least 200 learns per class before scoring.
+No Dovecot or IMAP feedback hook is installed. This is automatic
+statistical learning, not training an external AI service.
+
+### Exceptions and backup MX
+
+Insert this optional block into `mailtainer-cfg.yml` and replace the
+example addresses with your own:
 
 ```yaml
-services:
-  mailtainer:
-    environment:
-      - "ENABLE_DKIM=1"
-      # Must match the DNS record: <selector>._domainkey.<domain>
-      - "DKIM_SELECTOR=mail"
-      - "DKIM_PRIVATE_KEY_FILE=/run/secrets/dkim_private_key"
-    secrets:
-      - dkim_private_key
+spam_filter:
+  enabled: true
+  auto_learn: true
 
-secrets:
-  dkim_private_key:
-    external: true
+  trusted_relays:
+    - ip: 192.0.2.10
+      name: backup-mx.example.net
+      check_original_sender_ip: true
+
+  exceptions:
+    - name: scanner
+      match:
+        smtp_user: scanner@example.org
+      disable_checks:
+        - spf
+        - greylisting
+
+    - name: business-partner
+      match:
+        sender_domain: partner.example.org
+        dmarc: pass
+      score_adjustment: -3.0
 ```
 
-The public key is regenerated from the private key on every container start and printed to the log. Add the printed TXT record for every outgoing sender domain:
+| Key | Behavior |
+|---|---|
+| `enabled: false` | Monitor spam results without spam-score/DMARC rejection, greylisting or autolearning; ClamAV remains enforced |
+| `auto_learn: false` | Stop automatic learning, retain existing Bayes data |
+| `trusted_relays[].ip` | Exact IPv4/IPv6 address of the SMTP connection, not a header or broad network |
+| `trusted_relays[].name` | Actual DNS hostname in the relay's own Received header |
+| `check_original_sender_ip` | With `true`, use the first source beyond contiguous explicitly trusted relays for SPF/reputation; invalid/missing relay headers keep the connection IP |
+| `match.smtp_user` | Exact authenticated SMTP username, never the displayed From address |
+| `disable_checks` | Allow `spf`, `greylisting`, `ip_reputation` (the native RBL group, including some domain DNSBL checks) |
+| `match.sender_domain` | Exact MIME From domain; requires `dmarc: pass` |
+| `score_adjustment` | Negative score in [-10, 0), not an unconditional allow |
 
-```text
-mail._domainkey.<domain> TXT "v=DKIM1; k=rsa; p=..."
+One exception per SMTP user or partner domain. Multiple checks can be
+disabled in one user exception. Partner discounts require an actual
+DMARC pass and never bypass ClamAV or forced malware rejection.
+
+Only trust MX servers you operate and that add their own reliable
+Received header. Preserve the real SMTP peer IP; do not put a shared
+NAT/proxy address in the trust list. Filter at the first public MX where
+possible: rejecting mail that a backup MX has already accepted can
+cause backscatter. Verify forwarding and SRS behavior before enforcing
+strict DMARC.
+
+## Configuration updates and diagnostics
+
+Mailtainer detects YAML changes during the regular Kickstart interval
+(about 60 seconds); use `kick config` inside the container for a forced
+reload. YAML/schema and DNS checks run before rendering. Native service
+configuration checks run before restarting mail services. A failed
+reload is not recorded as applied and is retried at the next interval.
+This is not a transactional rollback of all generated files.
+
+Startup, build and reload logs identify the operation, source script and
+line, working directory, resource, exit code and command on failures.
+Service-native errors retain their own diagnostics. YAML parsing errors
+identify the source path and available line or configuration key without
+printing password hashes. Use `docker service logs mailtainer_mailtainer`
+for startup failures.
+
+| File in persistent volume | Content |
+|---|---|
+| `/data/log/mail.log` | SMTP/IMAP, Rspamd decisions (queue ID, score, action and symbols), ClamAV, OpenDKIM |
+| `/data/log/errors.log` | Warnings and errors across services |
+| `/data/log/redis.log` | Redis persistence and connection errors |
+| `/data/log/cron.log` | Scheduled jobs |
+| `/data/log/messages` | Other syslog events |
+| `/data/log/letsencrypt/letsencrypt.log` | ACME certificate requests |
+
+Example diagnostics inside the container:
+
+```bash
+tail -n 100 /data/log/errors.log
+grep 'QUEUE_ID' /data/log/mail.log
+rspamadm configtest -c /etc/rspamd/rspamd.conf
+rspamc stat
+redis-cli PING
+postfix check
 ```
 
-Also add SPF and DMARC records for every mail domain, for example:
+Use queue IDs to correlate Postfix and Rspamd logs. Inspect the reported
+symbol or service, not just the final SMTP error. Protect log files:
+they contain mail metadata. Avoid sharing raw debug logs.
 
-```text
-<domain>        TXT "v=spf1 mx -all"
-_dmarc.<domain> TXT "v=DMARC1; p=reject"
-```
+## Migration from SpamAssassin/Amavis
 
-Use `p=none` while testing.
+- Back up `/data` and your YAML file before upgrading.
+- Remove the obsolete `RBL_CLIENT` environment setting. Rspamd manages
+  reputation checks, including IP and domain DNSBLs.
+- Existing accounts, aliases, DKIM key and Dovecot mail storage are unchanged.
+- Amavis, SpamAssassin and the separate SPF policy daemon are removed.
+  OpenDKIM is retained for outbound signing only. An unavailable milter
+  now causes a temporary SMTP failure, rather than unfiltered delivery.
+- No SpamAssassin Bayes database is imported. The new Redis model learns
+  from new messages. Back up `/data/redis` together with the other data.
+- Redis, Rspamd and ClamAV use loopback connections; no new public ports.
 
-On startup the container validates SPF, DKIM and DMARC DNS records for all domains in `mailtainer-cfg.yml`. If a required record is missing or the DKIM key does not match, startup aborts with a detailed error message.
+## Mail clients and images
 
-Set `VALIDATION_ERROR=ignore` to only print warnings and continue startup even if one or more domains are misconfigured.
+Use IMAP with TLS on port 993 and authenticated SMTPS on port 465.
+See [Thunderbird settings](doc/settings-thunderbird.png).
 
+[GitHub container packages](https://github.com/infracamp/mailtainer/pkgs/container/mailtainer):
 
+| Tag | Purpose |
+|---|---|
+| `ghcr.io/infracamp/mailtainer:1.0` | Stable release series |
+| `ghcr.io/infracamp/mailtainer:1.0.x` | Fixed release |
+| `ghcr.io/infracamp/mailtainer:unstable` | Development builds |
 
-## Mail-Client Settings
-
-### Mozilla Thunderbird
-
-![Settings](doc/settings-thunderbird.png)
-
-## Debugging
-
-- [SMTP DNS Settings Checklist](doc/checklist-mail-config.md)
-
-## Images
-
-Docker Images are availabe on [Github-Packages](https://github.com/infracamp/mailtainer/pkgs/container/mailtainer)
-
-| Image                                   | Description                                |
-|-----------------------------------------|--------------------------------------------|
-| `ghcr.io/infracamp/mailtainer:1.0`      | Stable build. Recent updates               |
-| `ghcr.io/infracamp/mailtainer:1.0.x`    | Release build. Fixed version (no updates)  |
-| `ghcr.io/infracamp/mailtainer:unstable` | Development build. Testing only            |
-
-> To pass environment including "$"-character you have to double it (replace "$" to "$$")! 
-> (See [variable substituion](https://docs.docker.com/compose/compose-file/#variable-substitution) for more information)
-
-## Block IP Addresses using iptables
-
-You can't use ufw to block traffic to docker containers directly.
-Use the ufw forward rule instead.
-
-```
-iptables -I FORWARD -s <ip>/24 -j DROP
-```
+In Compose environment values, escape literal `$` as `$$`.

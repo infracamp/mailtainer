@@ -2,7 +2,7 @@ version: "3.7"
 
 services:
   mailtainer:
-    image: infracamp/mailtainer:1.0
+    image: ghcr.io/infracamp/mailtainer:1.0
     hostname: put.your.hostname.here
     deploy:
       replicas: 1
@@ -14,7 +14,7 @@ services:
         max_attempts: 2
     environment:
     - "MAILNAME=put.your.hostname.here"
-    - "CONFIG_FILE=/data/path-to/mailtainer-cfg.yml"
+    - "CONFIG_FILE=/data/mailtainer-cfg.yml"
     - "ENABLE_LETSENCRYPT=1"
     - "ENABLE_DKIM=1"
     # fail = abort startup on invalid SPF/DKIM/DMARC, ignore = log warnings and continue
@@ -55,7 +55,7 @@ services:
       mode: host
 
 secrets:
-  # Demo key for testing only. Replace with a Docker secret created from your own key in production.
+  # Create this external secret from your own RSA private key before deployment.
   dkim_private_key:
     external: true
 

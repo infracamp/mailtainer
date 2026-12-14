@@ -25,22 +25,13 @@ function shouldIgnoreValidationErrors(): bool
     return defined("VALIDATION_ERROR") && strtolower((string) VALIDATION_ERROR) === "ignore";
 }
 
-function abortValidation(string $message): void
-{
-    if (shouldIgnoreValidationErrors()) {
-        warn($message);
-        exit(0);
-    }
-
-    fail($message);
-    exit(1);
-}
-
 function getTxtRecords(string $name): array
 {
+    error_clear_last();
     $records = @dns_get_record($name, DNS_TXT);
     if ($records === false) {
-        return [];
+        $cause = error_get_last()['message'] ?? 'resolver returned no result';
+        throw new RuntimeException("DNS TXT lookup failed for '$name': $cause");
     }
 
     $txt = [];
@@ -144,21 +135,16 @@ function validateDkim(string $domain, string $selector, string $publicKey, array
 }
 
 try {
-    $config = phore_hydrate(
-        phore_file(CONFIG_FILE)->get_yaml(),
-        TConfig::class
-    );
+    $config = TConfig::fromFile(CONFIG_FILE);
 } catch (Throwable $e) {
-    abortValidation("Cannot read config file " . CONFIG_FILE . ": " . $e->getMessage());
-}
-
-if (! $config instanceof TConfig) {
-    abortValidation("Invalid config file: " . CONFIG_FILE);
+    fail($e->getMessage());
+    exit(1);
 }
 
 $domains = $config->getAllMailDomains();
 if (count($domains) === 0) {
-    abortValidation("No mail domains found in config file: " . CONFIG_FILE);
+    fail("No mail domains found in config file: " . CONFIG_FILE);
+    exit(1);
 }
 
 $errors = [];
@@ -172,14 +158,25 @@ if (defined("ENABLE_DKIM") && ENABLE_DKIM) {
     }
 }
 
-echo "[DOMAIN-CONFIG] Validating DNS records for: " . implode(", ", $domains) . "\n";
+echo "[DOMAIN-CONFIG] Validating DNS records from " . CONFIG_FILE . ": " . implode(", ", $domains) . "\n";
 
 foreach ($domains as $domain) {
-    validateSpf($domain, $errors);
-    validateDmarc($domain, $errors);
-
+    try {
+        validateSpf($domain, $errors);
+    } catch (RuntimeException $e) {
+        $errors[] = $e->getMessage();
+    }
+    try {
+        validateDmarc($domain, $errors);
+    } catch (RuntimeException $e) {
+        $errors[] = $e->getMessage();
+    }
     if (defined("ENABLE_DKIM") && ENABLE_DKIM && $dkimPublicKey !== null) {
-        validateDkim($domain, DKIM_SELECTOR, $dkimPublicKey, $errors);
+        try {
+            validateDkim($domain, DKIM_SELECTOR, $dkimPublicKey, $errors);
+        } catch (RuntimeException $e) {
+            $errors[] = $e->getMessage();
+        }
     }
 }
 

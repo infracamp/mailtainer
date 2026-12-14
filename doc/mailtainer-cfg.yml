@@ -1,5 +1,5 @@
 # Demo mail configuration.
-# With DKIM enabled the container validates SPF, DKIM and DMARC for all domains below.
+# SPF/DMARC DNS records are checked on apply; DKIM is checked when signing is enabled.
 # Replace leuffen.de with your real domain and publish the DNS records before production use.
 postmaster: "test@leuffen.de"
 accounts:
@@ -8,3 +8,10 @@ accounts:
     # Password: test
     aliases:
       - "info2@leuffen.de"
+
+# Optional; see README for trusted relays and authenticated exceptions.
+spam_filter:
+  enabled: true
+  auto_learn: true
+  trusted_relays: []
+  exceptions: []
