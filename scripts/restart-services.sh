@@ -15,10 +15,18 @@ wait_for_redis() {
     return 1
 }
 
+clamd_running() {
+    local pid
+    [[ -r /run/clamav/clamd.pid ]] || return 1
+    read -r pid < /run/clamav/clamd.pid || return 1
+    [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/comm" ]] || return 1
+    [[ "$(<"/proc/$pid/comm")" == clamd ]]
+}
+
 wait_for_clamd() {
     local attempt
     for attempt in $(seq 1 60); do
-        if timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/3310; printf "nPING\n" >&3; IFS= read -r reply <&3; [[ "$reply" == PONG ]]' \
+        if clamd_running && timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/3310; printf "nPING\n" >&3; IFS= read -r reply <&3; [[ "$reply" == PONG ]]' \
             >/dev/null 2>&1; then
             return 0
         fi
@@ -54,7 +62,10 @@ run_step "restart syslog-ng; persistent logs /data/log" service syslog-ng restar
 run_step "start Redis /etc/redis/redis.conf (data /data/redis)" service redis-server start
 run_step "wait for Redis readiness" wait_for_redis
 run_step "start ClamAV signature updates" service clamav-freshclam start
-run_step "start ClamAV daemon /etc/clamav/clamd.conf" service clamav-daemon start
+# A second clamd can overwrite the live PID file before its bind fails.
+if ! clamd_running; then
+    run_step "start ClamAV daemon /etc/clamav/clamd.conf" service clamav-daemon start
+fi
 run_step "wait for ClamAV readiness" wait_for_clamd
 run_step "restart Rspamd; config /etc/rspamd, log /data/log/mail.log" service rspamd restart
 run_step "wait for Rspamd readiness" wait_for_rspamd
