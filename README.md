@@ -42,6 +42,14 @@ Keep Redis, Rspamd's administrative interfaces and ClamAV private.
 | `VALIDATION_ERROR` | `fail` | `ignore` logs DNS validation errors without stopping startup; invalid YAML is always fatal |
 | `DEBUG` | `0` | Set to `1` for verbose Rspamd diagnostics; protect logs |
 
+Use only `0` and `1` for boolean environment flags. SMTP AUTH requires
+TLS on port 465 or STARTTLS on port 587. Ports 25 and 2525 accept inbound
+mail without offering AUTH. IMAP requires TLS, including STARTTLS on 143.
+
+With ACME disabled, provide `fullchain.pem` and `privkey.pem` under
+`/data/letsencrypt/live/<MAILNAME>/` before startup. Without a certificate
+Mailtainer disables IMAP and SMTP AUTH. Restart after replacing certificates.
+
 ### DNS and DKIM
 
 When DKIM signing is enabled, the public key is derived from the mounted
@@ -77,6 +85,12 @@ SMTP rejects. Rspamd enforces published DMARC reject policies.
 | Malware detected | Reject independently of spam score |
 | Virus scanner unavailable | Temporary rejection if otherwise accepted |
 
+Each message gets a fresh ClamAV scan, including when spam filtering is off.
+Two 30-second scan attempts fit within Rspamd's 90-second task timeout.
+Scanner failures and task timeouts return SMTP 4xx so senders can retry.
+
+Redis uses the Ubuntu package on loopback. Its default ACL blocks administrative
+commands and RESTORE. Keep other processes in the container trusted.
 Redis stores the global Bayes model and greylisting state in
 `/data/redis` with AOF persistence. Autolearning uses high-confidence
 spam (score ≥ 15 with spam verdict) and ham (score ≤ -2 with ham verdict);

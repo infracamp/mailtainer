@@ -3,6 +3,14 @@
 MAILTAINER_PHASE=startup
 source /opt/scripts/_logging.sh
 
+# Validate before starting services or requesting a certificate.
+for flag in DEV_MODE DEBUG ENABLE_LETSENCRYPT ENABLE_DKIM MAILTAINER_RENDER_DEBUG; do
+    case "${!flag-0}" in
+        0|1) ;;
+        *) log ERROR "Invalid $flag in environment, expected 0 or 1"; exit 1 ;;
+    esac
+done
+
 log INFO "initialize mail server hostname=$MAILNAME data=/data"
 printf '%s\n' "$MAILNAME" > /etc/mailname
 

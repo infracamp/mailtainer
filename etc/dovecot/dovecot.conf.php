@@ -8,15 +8,15 @@ debug_log_path = /data/log/dovecot-debug.log
 <?php if(DEBUG): ?>
 log_debug = category=auth
 log_debug = category=mail
-auth_verbose_passwords = yes
 <?php endif ?>
+auth_verbose_passwords = no
 
 protocols {
-  imap = yes
+  imap = <?= TLS_ENABLED ? "yes\n" : "no\n" ?>
   lmtp = yes
 }
 
-<?php if(ENABLE_LETSENCRYPT): ?>
+<?php if (TLS_ENABLED): ?>
 ssl = required
 ssl_server_cert_file = /data/letsencrypt/live/<?= MAILNAME ?>/fullchain.pem
 ssl_server_key_file = /data/letsencrypt/live/<?= MAILNAME ?>/privkey.pem
@@ -30,9 +30,7 @@ mail_path = %{home}
 mail_uid = vmail
 mail_gid = vmail
 
-<?php if( ! ENABLE_LETSENCRYPT): ?>
-auth_allow_cleartext = yes
-<?php endif; ?>
+auth_allow_cleartext = no
 auth_mechanisms = plain login
 
 namespace inbox {

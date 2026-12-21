@@ -26,7 +26,8 @@ mail_spool_directory = /data/postfix
 # Limit incoming mail to 100 MB
 message_size_limit = 102400000
 
-smtpd_sasl_auth_enable = yes
+smtpd_sasl_auth_enable = <?= TLS_ENABLED ? "yes\n" : "no\n" ?>
+smtpd_tls_auth_only = yes
 smtpd_sasl_type = dovecot
 # The path is relative to $queue_directory:
 #   $postconf |grep queue_directory
@@ -41,7 +42,7 @@ smtpd_tls_loglevel = 1
 smtp_tls_CApath = /etc/ssl/certs
 smtpd_tls_CApath = /etc/ssl/certs
 
-<?php if(ENABLE_LETSENCRYPT): ?>
+<?php if (TLS_ENABLED): ?>
 smtp_tls_protocols = !SSLv2, !SSLv3
 smtp_tls_ciphers = high
 smtp_tls_security_level = may
@@ -53,17 +54,11 @@ smtpd_tls_protocols = !SSLv2, !SSLv3
 smtpd_tls_ciphers = high
 smtpd_tls_cert_file=/data/letsencrypt/live/<?= MAILNAME ?>/fullchain.pem
 smtpd_tls_key_file=/data/letsencrypt/live/<?= MAILNAME ?>/privkey.pem
-smtpd_use_tls=yes
+smtpd_tls_security_level = may
 smtpd_tls_session_cache_database = btree:${data_directory}/smtpd_scache
 smtp_tls_session_cache_database = btree:${data_directory}/smtp_scache
 
-## PRODUCTION:
-smtpd_tls_auth_only = yes
 smtp_sasl_security_options = noplaintext noanonymous
-<?php else: ?>
-## TESTING ONLY
-smtpd_tls_auth_only = no
-smtp_sasl_security_options = noanonymous
 <?php endif; ?>
 
 

@@ -12,11 +12,13 @@ import json
 import os
 import pathlib
 import smtplib
+import ssl
 import subprocess
 import tempfile
 import time
 import uuid
 
+TLS = ssl.create_default_context()
 NAME = "mailtainer-ci"
 STATE = "/run/mailtainer/config.json"
 CLOUDTOOL = ("/opt/vendor/bin/cloudtool", "--autoload", "/opt/src/bootstrap.php",
@@ -113,7 +115,8 @@ def send(subject, body, attachment=None):
     if attachment:
         message.add_attachment(attachment.encode("ascii"), maintype="application",
                                subtype="octet-stream", filename="antivirus-test.txt")
-    with smtplib.SMTP("127.0.0.1", port(25), local_hostname="client.ci.invalid", timeout=200) as smtp:
+    with smtplib.SMTP("127.0.0.1", port(587), local_hostname="client.ci.invalid", timeout=200) as smtp:
+        smtp.starttls(context=TLS)
         smtp.login(ACCOUNT, PASSWORD)
         smtp.send_message(message)
 
@@ -122,6 +125,7 @@ def wait_mail(subject):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         with imaplib.IMAP4("127.0.0.1", port(143), timeout=10) as imap:
+            imap.starttls(ssl_context=TLS)
             imap.login(ACCOUNT, PASSWORD)
             imap.select("INBOX", readonly=True)
             result, data = imap.search(None, "SUBJECT", f'"{subject}"')
@@ -143,15 +147,67 @@ def expect_rejected(subject, body, attachment=None, antivirus=False):
     raise AssertionError(f"{subject}: SMTP accepted a message that should be rejected")
 
 
+def check_access():
+    with smtplib.SMTP("127.0.0.1", port(25), local_hostname="client.ci.invalid", timeout=15) as smtp:
+        smtp.ehlo()
+        expect(not smtp.has_extn("auth"), "no AUTH on public SMTP")
+        code, reply = smtp.mail("sender@external.invalid")
+        expect(code == 250, f"external envelope sender accepted ({code})")
+        code, reply = smtp.rcpt("recipient@other.invalid")
+        expect(400 <= code < 600 and b"relay access denied" in reply.lower(),
+               f"unauthenticated relay denied ({code} {reply!r})")
+    with smtplib.SMTP("127.0.0.1", port(587), timeout=15) as smtp:
+        smtp.ehlo()
+        expect(smtp.has_extn("starttls") and not smtp.has_extn("auth"), "AUTH requires STARTTLS")
+    with imaplib.IMAP4("127.0.0.1", port(143), timeout=10) as imap:
+        expect("LOGINDISABLED" in imap.capabilities, "IMAP blocks plaintext login")
+    expect(inside("doveconf", "-h", "auth_verbose_passwords").stdout.strip() == "no",
+           "Dovecot password logging disabled")
+    expect("NOPERM" in inside("redis-cli", "CONFIG", "GET", "port", check=False).stdout,
+           "Redis administration restricted")
+
+
+def expect_tempfail(reason):
+    try:
+        send(f"{reason} {uuid.uuid4()}", "Synthetic scanner availability test.")
+    except smtplib.SMTPResponseException as error:
+        expect(400 <= error.smtp_code < 500, f"{reason}: temporary rejection ({error.smtp_code})")
+        return
+    except smtplib.SMTPRecipientsRefused as error:
+        code, reply = error.recipients[ALIAS]
+        expect(400 <= code < 500, f"{reason}: temporary rejection ({code} {reply!r})")
+        return
+    raise AssertionError(f"SMTP accepted mail during {reason}")
+
+
+def check_filter_failures():
+    inside("pkill", "-STOP", "-x", "clamd")
+    try:
+        expect_tempfail("ClamAV timeout")
+    finally:
+        inside("pkill", "-CONT", "-x", "clamd")
+    inside("service", "clamav-daemon", "stop")
+    expect_tempfail("ClamAV offline")
+    inside("service", "rspamd", "stop")
+    expect_tempfail("Rspamd offline")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="mailtainer-ci-") as directory:
         root = pathlib.Path(directory)
         root.chmod(0o755)  # vmail and Redis must traverse the mounted directory.
+        certs = root / "letsencrypt/live/mx.ci.invalid"
+        certs.mkdir(parents=True)
+        cert = certs / "fullchain.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=mx.ci.invalid", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", str(certs / "privkey.pem"), "-out", str(cert)], check=True)
+        TLS.load_verify_locations(cafile=str(cert))
         fixture = root / "mailtainer-cfg.yml"
         write_config(fixture, config())
         try:
             docker("run", "-d", "--name", NAME, "--hostname", "mx.ci.invalid",
-                   "-p", "127.0.0.1::25", "-p", "127.0.0.1::143",
+                   "-p", "127.0.0.1::25", "-p", "127.0.0.1::143", "-p", "127.0.0.1::587",
                    "-v", f"{root}:/data",
                    "-e", "MAILNAME=mx.ci.invalid", "-e", "CONFIG_FILE=/data/mailtainer-cfg.yml",
                    "-e", "ENABLE_LETSENCRYPT=0", "-e", "ENABLE_DKIM=0",
@@ -168,6 +224,7 @@ def main():
                    "auto_learn=false rendered")
             expect("greylist = null" in inside("cat", "/etc/rspamd/local.d/settings.conf").stdout,
                    "configured authenticated exception rendered")
+            check_access()
             subject = f"Mailtainer CI {uuid.uuid4()}"
             send(subject, "Synthetic integration test.")
             wait_mail(subject)
@@ -200,7 +257,7 @@ def main():
             expect_rejected("GTUBE", GTUBE)
 
             inside("redis-cli", "SET", "mailtainer:ci:persistence", "test")
-            inside("redis-cli", "SAVE")
+            check_filter_failures()
             docker("restart", NAME)
             wait_ready()
             expect(inside("redis-cli", "GET", "mailtainer:ci:persistence").stdout.strip() == "test",
