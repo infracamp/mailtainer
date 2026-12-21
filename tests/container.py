@@ -1,4 +1,10 @@
-"""Exercise the actual production image with disposable synthetic mail data."""
+"""Exercise the actual production image with disposable synthetic mail data.
+
+This integration test runs on the CI runner outside the container. Python's
+standard library builds MIME messages and provides SMTP and IMAP clients,
+so Mailtainer needs no extra PHP mail libraries for end-to-end testing.
+The configuration unit tests in unit.php exercise the PHP classes directly.
+"""
 
 import email.message
 import imaplib
