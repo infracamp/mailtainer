@@ -161,7 +161,7 @@ def check_access():
         expect(smtp.has_extn("starttls") and not smtp.has_extn("auth"), "AUTH requires STARTTLS")
     with imaplib.IMAP4("127.0.0.1", port(143), timeout=10) as imap:
         expect("LOGINDISABLED" in imap.capabilities, "IMAP blocks plaintext login")
-    expect(inside("doveconf", "-h", "auth_verbose_passwords").stdout.strip() == "no",
+    expect("auth_verbose_passwords = no" in inside("cat", "/etc/dovecot/dovecot.conf").stdout.splitlines(),
            "Dovecot password logging disabled")
     expect("NOPERM" in inside("redis-cli", "CONFIG", "GET", "port", check=False).stdout,
            "Redis administration restricted")
@@ -181,11 +181,13 @@ def expect_tempfail(reason):
 
 
 def check_filter_failures():
-    inside("pkill", "-STOP", "-x", "clamd")
+    pid = inside("cat", "/run/clamav/clamd.pid").stdout.strip()
+    expect(pid.isdigit() and int(pid) > 1, "ClamAV PID available")
+    inside("bash", "-c", 'kill -STOP "$1"', "clamd", pid)
     try:
         expect_tempfail("ClamAV timeout")
     finally:
-        inside("pkill", "-CONT", "-x", "clamd")
+        inside("bash", "-c", 'kill -CONT "$1"', "clamd", pid)
     inside("service", "clamav-daemon", "stop")
     expect_tempfail("ClamAV offline")
     inside("service", "rspamd", "stop")
