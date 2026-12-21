@@ -1,14 +1,25 @@
 name: test-on-push
-on: [push]
+on:
+  push:
+    branches: [master, main]
+  pull_request:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-    - uses: actions/checkout@v1
-      with:
-        submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
-    - name: Build the container
-      run: "./.kicker/kickstart.static.sh :test"
+      - name: Build production image
+        run: docker build --pull --tag mailtainer:test .
 
+      - name: Configuration unit tests
+        run: docker run --rm --entrypoint php mailtainer:test /opt/tests/unit.php
+
+      - name: Test production entrypoint, configuration and mail delivery
+        run: python3 tests/container.py

@@ -23,19 +23,16 @@ delay_warning_time = 2h
 readme_directory = no
 mail_spool_directory = /data/postfix
 
-content_filter=smtp-amavis:[127.0.0.1]:10024
-
 # Limit incoming mail to 100 MB
 message_size_limit = 102400000
 
-smtpd_sasl_auth_enable = yes
+smtpd_sasl_auth_enable = <?= TLS_ENABLED ? "yes\n" : "no\n" ?>
+smtpd_tls_auth_only = yes
 smtpd_sasl_type = dovecot
 # The path is relative to $queue_directory:
 #   $postconf |grep queue_directory
 #   queue_directory = /var/spool/postfix
 smtpd_sasl_path = private/auth
-
-policy-spf_time_limit = 3600s
 
 
 # TLS parameters
@@ -45,7 +42,7 @@ smtpd_tls_loglevel = 1
 smtp_tls_CApath = /etc/ssl/certs
 smtpd_tls_CApath = /etc/ssl/certs
 
-<?php if(ENABLE_LETSENCRYPT): ?>
+<?php if (TLS_ENABLED): ?>
 smtp_tls_protocols = !SSLv2, !SSLv3
 smtp_tls_ciphers = high
 smtp_tls_security_level = may
@@ -57,17 +54,11 @@ smtpd_tls_protocols = !SSLv2, !SSLv3
 smtpd_tls_ciphers = high
 smtpd_tls_cert_file=/data/letsencrypt/live/<?= MAILNAME ?>/fullchain.pem
 smtpd_tls_key_file=/data/letsencrypt/live/<?= MAILNAME ?>/privkey.pem
-smtpd_use_tls=yes
+smtpd_tls_security_level = may
 smtpd_tls_session_cache_database = btree:${data_directory}/smtpd_scache
 smtp_tls_session_cache_database = btree:${data_directory}/smtp_scache
 
-## PRODUCTION:
-smtpd_tls_auth_only = yes
 smtp_sasl_security_options = noplaintext noanonymous
-<?php else: ?>
-## TESTING ONLY
-smtpd_tls_auth_only = no
-smtp_sasl_security_options = noanonymous
 <?php endif; ?>
 
 
@@ -83,16 +74,10 @@ smtpd_recipient_restrictions =
     permit_mynetworks
 	permit_sasl_authenticated
 	reject_unauth_destination
-	check_policy_service unix:private/policy-spf
 	reject_non_fqdn_sender
     reject_non_fqdn_recipient
     reject_unauth_pipelining
-    reject_unauth_destination
     reject_invalid_hostname
-<?php foreach(explode(";", RBL_CLIENT) as $cur): ?>
-<?php if ($cur === "") continue; ?>
-    reject_rbl_client <?= $cur ?>
-<?php endforeach; ?>
 
 ## Allow only MAIL FROM: Adresses listed in Aliases of this account
 smtpd_sender_login_maps = hash:/etc/postfix/virtual_aliases
@@ -142,12 +127,16 @@ virtual_alias_maps = hash:/etc/postfix/virtual_aliases
 
 #virtual_alias_domains = hash:/etc/postfix/virtual_aliases
 
-<?php if(defined("ENABLE_DKIM") && ENABLE_DKIM): ?>
-# DKIM signing/verification via OpenDKIM
-milter_default_action = accept
+# Rspamd scans before accepting SMTP DATA. Never accept unscanned mail on failure.
+milter_default_action = tempfail
 milter_protocol = 6
-smtpd_milters = inet:127.0.0.1:8891
-non_smtpd_milters = $smtpd_milters
+milter_content_timeout = 180s
+<?php if (defined("ENABLE_DKIM") && ENABLE_DKIM): ?>
+# OpenDKIM remains the outbound signer; Rspamd verifies inbound signatures.
+smtpd_milters = inet:127.0.0.1:11332, inet:127.0.0.1:8891
+<?php else: ?>
+smtpd_milters = inet:127.0.0.1:11332
 <?php endif; ?>
+non_smtpd_milters = $smtpd_milters
 
 

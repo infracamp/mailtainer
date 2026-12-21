@@ -10,7 +10,13 @@
 
 
 
-define("DEV_MODE", (bool)"%DEV_MODE%");
+$flag = static fn (string $name, string $value): bool => match ($value) {
+    '0' => false,
+    '1' => true,
+    default => throw new InvalidArgumentException("$name must be 0 or 1"),
+};
+
+define("DEV_MODE", $flag('DEV_MODE', '%DEV_MODE?0%'));
 define("VERSION_INFO", "v0.1");
 
 /**
@@ -22,15 +28,16 @@ define("MAILNAME", "%MAILNAME%");
 /**
  * Enable debug logging
  */
-define("DEBUG", (bool)"%DEBUG?0%");
+define("DEBUG", $flag('DEBUG', '%DEBUG?0%'));
 
-define("ENABLE_LETSENCRYPT", (bool)"%ENABLE_LETSENCRYPT?0%");
+define("ENABLE_LETSENCRYPT", $flag('ENABLE_LETSENCRYPT', '%ENABLE_LETSENCRYPT?0%'));
 
-define("RBL_CLIENT", "%RBL_CLIENT?sbl-xbl.spamhaus.org;dnsbl.sorbs.net%");
+$tlsDir = '/data/letsencrypt/live/' . MAILNAME;
+define('TLS_ENABLED', ENABLE_LETSENCRYPT || (is_file("$tlsDir/fullchain.pem") && is_file("$tlsDir/privkey.pem")));
 
 define("CONFIG_FILE", "%CONFIG_FILE?/data/mailtainer-cfg.yml%");
 
-define("ENABLE_DKIM", (bool)"%ENABLE_DKIM?0%");
+define("ENABLE_DKIM", $flag('ENABLE_DKIM', '%ENABLE_DKIM?0%'));
 define("DKIM_SELECTOR", "%DKIM_SELECTOR?mail%");
 define("DKIM_PRIVATE_KEY_FILE", "%DKIM_PRIVATE_KEY_FILE?/run/secrets/dkim_private_key%");
 define("VALIDATION_ERROR", "%VALIDATION_ERROR?fail%");

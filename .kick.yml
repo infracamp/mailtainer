@@ -1,16 +1,14 @@
 version: 1
 from: "ghcr.io/nfra-project/kickstart-flavor-php:unstable"
 ports: "80:80/tcp;25:25/tcp;143:143/tcp;465:465/tcp;993:993/tcp"
-secrets: open_ai
 
 config_file:
   template: "config.php.dist"
   target: "config.php"
 
-
 command:
   build:
-    - "composer update"
+    - "composer install --no-interaction --prefer-dist"
     - "sudo scripts/install-mail.sh"
     - "sudo phpdismod propro"
 
@@ -20,14 +18,18 @@ command:
 
   run:
     - "sudo -E scripts/startup.sh"
-    - "sudo -E vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc"
-    - "sudo -E scripts/restart-services.sh"
+    - "sudo -E vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc --force"
 
   config:
-    - "sudo -E vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc --onchange /opt/scripts/restart-services.sh --watch"
+    - "sudo -E vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc --force"
 
   interval:
-    - "sudo -E vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc"
+    - "sudo -E vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc --watch"
 
   test:
-    - "curl -f http://localhost"
+    - "php tests/unit.php"
+    - "sudo -E scripts/startup.sh"
+    - "sudo -E vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc --force"
+    - "sudo rspamadm configtest -c /etc/rspamd/rspamd.conf"
+    - "sudo postfix status"
+    - "redis-cli -h 127.0.0.1 PING"
