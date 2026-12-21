@@ -12,6 +12,7 @@ accounts:
 # Optional; see README for trusted relays and authenticated exceptions.
 spam_filter:
   enabled: true
+  greylisting: false
   auto_learn: true
   trusted_relays: []
   exceptions: []

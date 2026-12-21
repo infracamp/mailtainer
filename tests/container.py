@@ -2,6 +2,7 @@
 
 import email.message
 import imaplib
+import json
 import os
 import pathlib
 import smtplib
@@ -11,6 +12,9 @@ import time
 import uuid
 
 NAME = "mailtainer-ci"
+STATE = "/run/mailtainer/config.json"
+CLOUDTOOL = ("/opt/vendor/bin/cloudtool", "--autoload", "/opt/src/bootstrap.php",
+             "--tpldir", "/opt/etc", "--target", "/etc")
 ACCOUNT = "test@ci.invalid"
 ALIAS = "alias@ci.invalid"
 PASSWORD = "mailtainer-ci-only"
@@ -68,6 +72,11 @@ def port(number):
     return int(docker("port", NAME, f"{number}/tcp").stdout.strip().rsplit(":", 1)[1])
 
 
+def applied():
+    result = inside("cat", STATE, check=False)
+    return json.loads(result.stdout).get("applied") if result.returncode == 0 else None
+
+
 def wait_ready():
     deadline = time.monotonic() + 240
     last = ""
@@ -75,8 +84,7 @@ def wait_ready():
         status = docker("inspect", "-f", "{{.State.Status}}", NAME).stdout.strip()
         if status != "running":
             raise RuntimeError(f"production entrypoint stopped: state={status}")
-        result = inside("test", "-s", "/run/mailtainer/applied.sha256", check=False)
-        if result.returncode == 0:
+        if applied():
             try:
                 with smtplib.SMTP("127.0.0.1", port(25), timeout=5) as smtp:
                     smtp.ehlo()
@@ -160,17 +168,27 @@ def main():
             expect(True, "SMTP authentication, alias delivery and IMAP retrieval")
             expect_rejected("EICAR", "Antivirus test", EICAR, antivirus=True)
 
-            digest = inside("cat", "/run/mailtainer/applied.sha256").stdout
+            digest = applied()
             write_config(fixture, config(invalid=True))
-            result = inside("/opt/scripts/apply-config.sh", "force", check=False)
+            result = inside(*CLOUDTOOL, "--force", check=False)
             expect(result.returncode != 0, "invalid config rejected")
             expect('spam_filter.enabled: expected true or false; value="false"' in result.stdout,
                    "invalid config reports key and value")
-            expect(inside("cat", "/run/mailtainer/applied.sha256").stdout == digest,
+            expect(applied() == digest,
                    "invalid config not recorded as applied")
 
             write_config(fixture, config(enabled=True))
-            inside("/opt/scripts/apply-config.sh", "force")
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                current = applied()
+                if current and current != digest:
+                    break
+                time.sleep(2)
+            else:
+                raise RuntimeError("CloudTool did not apply the corrected configuration")
+            expect("enabled = false" in inside("cat", "/etc/rspamd/local.d/greylist.conf").stdout
+                   and "greylist = null" in inside("cat", "/etc/rspamd/local.d/actions.conf").stdout,
+                   "greylisting disabled by default even when spam filtering is enabled")
             expect("reject = 15.0" in inside("cat", "/etc/rspamd/local.d/actions.conf").stdout,
                    "enabled spam filter rendered")
             expect_rejected("GTUBE", GTUBE)

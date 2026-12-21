@@ -8,7 +8,7 @@ config_file:
 
 command:
   build:
-    - "composer update"
+    - "composer install --no-interaction --prefer-dist"
     - "sudo scripts/install-mail.sh"
     - "sudo phpdismod propro"
 
@@ -18,18 +18,18 @@ command:
 
   run:
     - "sudo -E scripts/startup.sh"
-    - "sudo -E scripts/apply-config.sh force"
+    - "sudo -E vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc --force"
 
   config:
-    - "sudo -E scripts/apply-config.sh force"
+    - "sudo -E vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc --force"
 
   interval:
-    - "sudo -E scripts/apply-config.sh update"
+    - "sudo -E vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc --watch"
 
   test:
     - "php tests/unit.php"
     - "sudo -E scripts/startup.sh"
-    - "sudo -E scripts/apply-config.sh force"
+    - "sudo -E vendor/bin/cloudtool --autoload /opt/src/bootstrap.php --tpldir /opt/etc --target /etc --force"
     - "sudo rspamadm configtest -c /etc/rspamd/rspamd.conf"
     - "sudo postfix status"
     - "redis-cli -h 127.0.0.1 PING"

@@ -7,6 +7,7 @@ use InvalidArgumentException;
 class TSpamFilter
 {
     public bool $enabled = true;
+    public bool $greylisting = false;
     public bool $autoLearn = true;
     public array $trustedRelays = [];
     public array $exceptions = [];
@@ -14,10 +15,11 @@ class TSpamFilter
     public static function fromYaml(mixed $value, string $file): self
     {
         $at = "$file: spam_filter";
-        $value = self::mapping($value, ['enabled', 'auto_learn', 'trusted_relays', 'exceptions'], $at);
+        $value = self::mapping($value, ['enabled', 'greylisting', 'auto_learn', 'trusted_relays', 'exceptions'], $at);
 
         $config = new self();
         $config->enabled = self::boolean($value, 'enabled', true, $at);
+        $config->greylisting = self::boolean($value, 'greylisting', false, $at);
         $config->autoLearn = self::boolean($value, 'auto_learn', true, $at);
         $names = [];
         $ips = [];

@@ -29,6 +29,9 @@ function invalid(callable $fn, string $expected, ?string $forbidden = null): voi
 
 $file = '/data/test.yml';
 $defaults = TSpamFilter::fromYaml([], $file);
+check(!$defaults->greylisting, 'greylisting disabled by default');
+check(TSpamFilter::fromYaml(['greylisting' => true], $file)->greylisting, 'greylisting opt-in');
+invalid(fn () => TSpamFilter::fromYaml(['greylisting' => 'true'], $file), 'spam_filter.greylisting');
 check($defaults->enabled && $defaults->autoLearn && !$defaults->exceptions, 'spam defaults');
 $filter = TSpamFilter::fromYaml([
     'enabled' => false,

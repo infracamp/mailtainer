@@ -64,14 +64,14 @@ when signing is enabled. Incoming DKIM verification is independent of
 ## Spam filtering
 
 The optional `spam_filter` block in the existing account YAML defaults
-to enabled filtering and automatic learning, with no exceptions.
+to enabled filtering and automatic learning. Greylisting is off by default.
 Rspamd scans mail during SMTP acceptance and sends the full message to
 ClamAV. SPF hard fails contribute to the score; they are not blanket
 SMTP rejects. Rspamd enforces published DMARC reject policies.
 
 | Default | Result |
 |---|---|
-| Score ≥ 4 | Greylist (temporary rejection) |
+| Score ≥ 4 | Temporary rejection only with `greylisting: true` |
 | Score ≥ 6 | Add spam header |
 | Score ≥ 15 | Reject before SMTP acceptance |
 | Malware detected | Reject independently of spam score |
@@ -92,6 +92,7 @@ example addresses with your own:
 ```yaml
 spam_filter:
   enabled: true
+  greylisting: false
   auto_learn: true
 
   trusted_relays:
@@ -117,6 +118,7 @@ spam_filter:
 | Key | Behavior |
 |---|---|
 | `enabled: false` | Monitor spam results without spam-score/DMARC rejection, greylisting or autolearning; ClamAV remains enforced |
+| `greylisting: true` | Enable temporary SMTP rejection from score 4 when filtering is enabled. The sending server should retry later. |
 | `auto_learn: false` | Stop automatic learning, retain existing Bayes data |
 | `trusted_relays[].ip` | Exact IPv4/IPv6 address of the SMTP connection, not a header or broad network |
 | `trusted_relays[].name` | Actual DNS hostname in the relay's own Received header |
@@ -139,12 +141,15 @@ strict DMARC.
 
 ## Configuration updates and diagnostics
 
-Mailtainer detects YAML changes during the regular Kickstart interval
-(about 60 seconds); use `kick config` inside the container for a forced
-reload. YAML/schema and DNS checks run before rendering. Native service
-configuration checks run before restarting mail services. A failed
-reload is not recorded as applied and is retried at the next interval.
-This is not a transactional rollback of all generated files.
+On startup CloudTool applies the configuration once with `--force`.
+Kickstart then runs CloudTool in watch mode. It checks the account YAML,
+templates and rendered files every five seconds. Use `kick config` inside
+the container to force a reload. Set `MAILTAINER_RENDER_DEBUG=1` for file logs.
+
+YAML and DNS validation runs before rendering. CloudTool replaces changed
+files atomically and records pending actions in `/run/mailtainer/config.json`.
+Native checks run before service restarts. Failed reloads are retried even
+if the rendered files already match. There is no multi-file rollback.
 
 Startup, build and reload logs identify the operation, source script and
 line, working directory, resource, exit code and command on failures.
