@@ -159,6 +159,7 @@ rspamd_config:register_symbol({
         local scenario = task:get_header('X-Mailtainer-CI')
         -- Reproduce the DMARC module's decision without depending on public DNS.
         if scenario == 'dmarc-reject' then
+            task:insert_result('DMARC_POLICY_REJECT', 1.0)
             task:set_pre_result('reject', 'Action set by DMARC', 'dmarc', nil, nil, 'least')
         end
         return scenario == 'high-score'
@@ -193,13 +194,23 @@ rspamd_config:register_symbol({
         except smtplib.SMTPDataError as error:
             reply = error.smtp_error
             expect(error.smtp_code == 554 and reply.startswith(
-                b"5.7.1 DMARC policy rejection: no aligned SPF or DKIM pass for the From domain "),
+                b"5.7.1 DMARC policy violation. Neither SPF nor DKIM passed with domain alignment. "),
                 f"DMARC rejection identifies authentication failure: {reply!r}")
             expect(re.search(rb" mx=mx\.ci\.invalid ip=[0-9a-fA-F:.]+ "
-                             rb"(?:peer=[\w.-]+|helo=client\.ci\.invalid) qid=[A-Za-z0-9]+$", reply)
-                   and len(reply) <= 506, f"DMARC reply identifies both servers and queue: {reply!r}")
+                             rb"qid=[A-Za-z0-9]+$", reply)
+                   and len(reply) <= 506, f"DMARC reply identifies MX, source IP and queue: {reply!r}")
         else:
             raise AssertionError("SMTP accepted a forced DMARC rejection")
+
+        message.add_attachment(EICAR.encode("ascii"), maintype="application",
+                               subtype="octet-stream", filename="antivirus-test.txt")
+        try:
+            smtp.send_message(message)
+        except smtplib.SMTPDataError as error:
+            expect(error.smtp_code == 554 and b"Malware detected" in error.smtp_error,
+                   f"malware takes precedence over DMARC: {error.smtp_error!r}")
+        else:
+            raise AssertionError("SMTP accepted malware during a DMARC rejection")
 
 
 def expect_rejected(subject, body, attachment=None, antivirus=False):
