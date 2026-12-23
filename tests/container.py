@@ -179,7 +179,7 @@ ci_dmarc {
 
 def check_spam_delivery():
     message = email.message.EmailMessage()
-    message["From"] = "sender@external.invalid"
+    message["From"] = "device+43@external.invalid"
     message["To"] = ALIAS
     message["X-Mailtainer-CI"] = "high-score"
     message.set_content("Synthetic high-score delivery test.")

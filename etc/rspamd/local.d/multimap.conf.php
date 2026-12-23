@@ -4,7 +4,7 @@ $senders = array_column($filter->exceptions, 'sender_email');
 if ($senders !== []): ?>
 MAILTAINER_SENDER {
     type = "selector";
-    selector = "from('mime'):addr.lower";
+    selector = "from('mime','orig'):addr.lower";
     map = { url = "static"; data = <?= json_encode($senders, JSON_THROW_ON_ERROR) ?>; }
     score = 0.0;
 }
