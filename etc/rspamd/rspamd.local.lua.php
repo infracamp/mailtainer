@@ -23,6 +23,22 @@ local function valid_ip(ip)
     return ip and ip:is_valid()
 end
 
+local function smtp_peer(task)
+    local ip = task:get_from_ip()
+    local name = task:get_hostname()
+    local label = 'peer='
+    if not name or name == 'unknown' then
+        name = task:get_helo()
+        label = 'helo='
+    end
+    -- HELO is supplied by the remote client. Only reflect a bounded DNS name.
+    local peer = valid_ip(ip) and tostring(ip) or 'unknown'
+    if name and #name <= 120 and name:match('^[%w.-]+$') then
+        peer = peer .. ' ' .. label .. name
+    end
+    return peer
+end
+
 if next(relays) then
     rspamd_config:register_symbol({
         name = 'MAILTAINER_RELAY',
@@ -69,6 +85,7 @@ if next(relays) then
                 index = index + 1
             end
 
+            task:cache_set('mailtainer_smtp_peer', smtp_peer(task))
             task:set_from_ip(source)
             local helo = previous.from_hostname or ('[' .. tostring(source) .. ']')
             task:set_hostname(helo)
@@ -116,9 +133,19 @@ rspamd_config:register_symbol({
     callback = function(task)
         local _, action, _, module = task:has_pre_result()
         if module == 'dmarc' and action == 'reject' and task:get_metric_action() == 'reject' then
-            task:append_message(
-                'DMARC policy rejection: no aligned SPF or DKIM pass for the From domain',
-                'smtp_message')
+            local relay = task:cache_get('mailtainer_smtp_peer')
+            local details = ' mx=' .. local_name .. ' ip=' .. (relay or smtp_peer(task))
+            if relay then
+                details = details .. ' source_ip=' .. tostring(task:get_from_ip())
+            end
+            local qid = task:get_queue_id()
+            if qid and qid:match('^%w+$') then details = details .. ' qid=' .. qid end
+            local reason = 'DMARC policy rejection: no aligned SPF or DKIM pass for the From domain'
+            -- Leave room for SMTP status codes and CRLF on unusually long MX names.
+            if #reason + #details > 490 then
+                details = details:gsub(' peer=%S+', ''):gsub(' helo=%S+', '')
+            end
+            task:append_message(reason .. details, 'smtp_message')
         end
     end,
 })

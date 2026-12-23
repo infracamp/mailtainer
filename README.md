@@ -78,7 +78,11 @@ ClamAV. SPF hard fails contribute to the score; they are not blanket
 SMTP rejects. Spam scores alone never cause permanent rejection.
 Rspamd enforces published DMARC reject policies. If neither SPF nor DKIM
 passes with alignment to the From domain, a DMARC rejection returns
-`554 5.7.1 DMARC policy rejection: no aligned SPF or DKIM pass for the From domain`.
+`554 5.7.1 DMARC policy rejection: no aligned SPF or DKIM pass for the From domain`
+followed by the receiving server (`mx`), SMTP peer IP (`ip`), peer hostname
+(`peer`) or client-supplied `helo` when available, and Postfix queue ID
+(`qid`) for log lookup. For trusted relays, `source_ip` identifies the original
+sender IP used for authentication checks.
 
 | Default | Result |
 |---|---|

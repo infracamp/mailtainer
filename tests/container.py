@@ -13,6 +13,7 @@ import imaplib
 import json
 import os
 import pathlib
+import re
 import smtplib
 import ssl
 import subprocess
@@ -189,9 +190,13 @@ rspamd_config:register_symbol({
         try:
             smtp.send_message(message)
         except smtplib.SMTPDataError as error:
-            expect(error.smtp_code == 554 and error.smtp_error ==
-                   b"5.7.1 DMARC policy rejection: no aligned SPF or DKIM pass for the From domain",
-                   f"DMARC rejection identifies authentication failure: {error.smtp_error!r}")
+            reply = error.smtp_error
+            expect(error.smtp_code == 554 and reply.startswith(
+                b"5.7.1 DMARC policy rejection: no aligned SPF or DKIM pass for the From domain "),
+                f"DMARC rejection identifies authentication failure: {reply!r}")
+            expect(re.search(rb" mx=mx\.ci\.invalid ip=[0-9a-fA-F:.]+ "
+                             rb"(?:peer=[\w.-]+|helo=client\.ci\.invalid) qid=[A-Za-z0-9]+$", reply)
+                   and len(reply) <= 506, f"DMARC reply identifies both servers and queue: {reply!r}")
         else:
             raise AssertionError("SMTP accepted a forced DMARC rejection")
 
