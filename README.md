@@ -76,18 +76,21 @@ to enabled filtering and automatic learning. Greylisting is off by default.
 Rspamd scans mail during SMTP acceptance and sends the full message to
 ClamAV. SPF hard fails contribute to the score; they are not blanket
 SMTP rejects. Spam scores alone never cause permanent rejection.
-Rspamd enforces published DMARC reject policies.
+Rspamd enforces published DMARC reject policies. If neither SPF nor DKIM
+passes with alignment to the From domain, a DMARC rejection returns
+`554 5.7.1 DMARC policy rejection: no aligned SPF or DKIM pass for the From domain`.
 
 | Default | Result |
 |---|---|
 | Score ≥ 4 | Temporary rejection only with `greylisting: true` |
-| Score ≥ 6 | Add `X-Spam: Yes` even at scores of 15 or higher |
+| Score ≥ 6 | Add `X-Spam: Yes` and prefix the subject with `[SPAM]` once |
 | Malware detected | Reject independently of spam score |
 | Virus scanner unavailable | Temporary rejection if otherwise accepted |
 
 Each message gets a fresh ClamAV scan, including when spam filtering is off.
 Two 30-second scan attempts fit within Rspamd's 90-second task timeout.
-Scanner failures and task timeouts return SMTP 4xx so senders can retry.
+When greylisting defers a message, the SMTP reply names greylisting and asks
+for a retry. Scanner failures and task timeouts also return SMTP 4xx.
 
 Redis uses the Ubuntu package on loopback. Its default ACL blocks administrative
 commands and RESTORE. Keep other processes in the container trusted.

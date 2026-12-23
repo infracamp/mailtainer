@@ -105,3 +105,39 @@ end
 register_partner("MAILTAINER_PARTNER_<?= $i ?>", <?= $literal($rule['name']) ?>,
     <?= $literal($rule['sender_domain']) ?>, <?= json_encode($rule['score_adjustment'], JSON_THROW_ON_ERROR) ?>)
 <?php endforeach; ?>
+
+-- Only explain the selected DMARC rejection. Keep other SMTP replies intact.
+rspamd_config:register_symbol({
+    name = 'MAILTAINER_DMARC_REPLY',
+    type = 'postfilter',
+    flags = 'ignore_passthrough',
+    priority = lua_util.symbols_priorities.low,
+    score = 0.0,
+    callback = function(task)
+        local _, action, _, module = task:has_pre_result()
+        if module == 'dmarc' and action == 'reject' and task:get_metric_action() == 'reject' then
+            task:append_message(
+                'DMARC policy rejection: no aligned SPF or DKIM pass for the From domain',
+                'smtp_message')
+        end
+    end,
+})
+
+local mime = require 'lua_mime'
+local util = require 'rspamd_util'
+rspamd_config:register_symbol({
+    name = 'MAILTAINER_SPAM_SUBJECT',
+    type = 'postfilter',
+    priority = lua_util.symbols_priorities.low,
+    score = 0.0,
+    callback = function(task)
+        if task:get_metric_action() ~= 'add header' then return end
+        local subject = task:get_subject() or ''
+        if subject:match('^%[SPAM%]') then return end
+        local tagged = subject == '' and '[SPAM]' or '[SPAM] ' .. util.mime_header_encode(subject)
+        mime.modify_headers(task, {
+            remove = { Subject = 0 },
+            add = { Subject = { value = tagged, order = -1 } },
+        })
+    end,
+})

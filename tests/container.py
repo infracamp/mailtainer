@@ -7,6 +7,8 @@ The configuration unit tests in unit.php exercise the PHP classes directly.
 """
 
 import email.message
+import email.parser
+import email.policy
 import imaplib
 import json
 import os
@@ -131,8 +133,14 @@ def wait_mail(subject, *, expect_spam=False):
             result, data = imap.search(None, "SUBJECT", f'"{subject}"')
             if result == "OK" and data[0]:
                 if expect_spam:
-                    status, headers = imap.fetch(data[0].split()[-1], "(BODY.PEEK[HEADER.FIELDS (X-Spam)])")
-                    expect(status == "OK" and b"x-spam: yes" in headers[0][1].lower().splitlines(),
+                    status, headers = imap.fetch(
+                        data[0].split()[-1], "(BODY.PEEK[HEADER.FIELDS (Subject X-Spam)])")
+                    expect(status == "OK", "fetch spam headers")
+                    parsed = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(
+                        headers[0][1])
+                    expect(parsed.get_all("Subject") == [f"[SPAM] {subject}"],
+                           "spam subject has exactly one prefix")
+                    expect(parsed.get("X-Spam", "").lower() == "yes",
                            "high-score mail delivered with X-Spam: Yes")
                 return
         time.sleep(2)
@@ -146,7 +154,12 @@ rspamd_config:register_symbol({
     name = 'MAILTAINER_CI_SPAM',
     score = 30.0,
     callback = function(task)
-        return task:get_header('X-Mailtainer-CI') == 'high-score'
+        local scenario = task:get_header('X-Mailtainer-CI')
+        -- Reproduce the DMARC module's decision without depending on public DNS.
+        if scenario == 'dmarc-reject' then
+            task:set_pre_result('reject', 'Action set by DMARC', 'dmarc', nil, nil, 'least')
+        end
+        return scenario == 'high-score'
     end,
 })
 """)
@@ -161,12 +174,26 @@ rspamd_config:register_symbol({
     message = email.message.EmailMessage()
     message["From"] = "sender@external.invalid"
     message["To"] = ALIAS
-    message["Subject"] = f"Spam CI {uuid.uuid4()}"
     message["X-Mailtainer-CI"] = "high-score"
     message.set_content("Synthetic high-score delivery test.")
+    for prefix in ("", "[SPAM] "):
+        subject = f"Spam CI {uuid.uuid4()}"
+        del message["Subject"]
+        message["Subject"] = prefix + subject
+        with smtplib.SMTP("127.0.0.1", port(25), local_hostname="client.ci.invalid", timeout=200) as smtp:
+            smtp.send_message(message)
+        wait_mail(subject, expect_spam=True)
+
+    message.replace_header("X-Mailtainer-CI", "dmarc-reject")
     with smtplib.SMTP("127.0.0.1", port(25), local_hostname="client.ci.invalid", timeout=200) as smtp:
-        smtp.send_message(message)
-    wait_mail(str(message["Subject"]), expect_spam=True)
+        try:
+            smtp.send_message(message)
+        except smtplib.SMTPDataError as error:
+            expect(error.smtp_code == 554 and error.smtp_error ==
+                   b"5.7.1 DMARC policy rejection: no aligned SPF or DKIM pass for the From domain",
+                   f"DMARC rejection identifies authentication failure: {error.smtp_error!r}")
+        else:
+            raise AssertionError("SMTP accepted a forced DMARC rejection")
 
 
 def expect_rejected(subject, body, attachment=None, antivirus=False):
@@ -285,7 +312,10 @@ def main():
                 time.sleep(2)
             else:
                 raise RuntimeError("CloudTool did not apply the corrected configuration")
-            expect("enabled = false" in inside("cat", "/etc/rspamd/local.d/greylist.conf").stdout
+            greylist = inside("cat", "/etc/rspamd/local.d/greylist.conf").stdout
+            expect('Temporarily deferred by greylisting; please retry later' in greylist,
+                   "greylisting reply explains the deferral and requests a retry")
+            expect("enabled = false" in greylist
                    and "greylist = null" in inside("cat", "/etc/rspamd/local.d/actions.conf").stdout,
                    "greylisting disabled by default even when spam filtering is enabled")
             actions = inside("cat", "/etc/rspamd/local.d/actions.conf").stdout.splitlines()
