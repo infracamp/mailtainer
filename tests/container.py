@@ -7,10 +7,13 @@ The configuration unit tests in unit.php exercise the PHP classes directly.
 """
 
 import email.message
+import email.parser
+import email.policy
 import imaplib
 import json
 import os
 import pathlib
+import re
 import smtplib
 import ssl
 import subprocess
@@ -121,7 +124,7 @@ def send(subject, body, attachment=None):
         smtp.send_message(message)
 
 
-def wait_mail(subject):
+def wait_mail(subject, *, expect_spam=False):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         with imaplib.IMAP4("127.0.0.1", port(143), timeout=10) as imap:
@@ -130,9 +133,72 @@ def wait_mail(subject):
             imap.select("INBOX", readonly=True)
             result, data = imap.search(None, "SUBJECT", f'"{subject}"')
             if result == "OK" and data[0]:
+                if expect_spam:
+                    status, headers = imap.fetch(
+                        data[0].split()[-1], "(BODY.PEEK[HEADER.FIELDS (Subject X-Spam)])")
+                    expect(status == "OK", "fetch spam headers")
+                    parsed = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(
+                        headers[0][1])
+                    expect(parsed.get_all("Subject") == [f"[SPAM] {subject}"],
+                           "spam subject has exactly one prefix")
+                    expect(parsed.get("X-Spam", "").lower() == "yes",
+                           "high-score mail delivered with X-Spam: Yes")
                 return
         time.sleep(2)
     raise AssertionError(f"LMTP/IMAP delivery failed: alias={ALIAS}, subject={subject}")
+
+
+def check_spam_delivery():
+    # GTUBE forces a reject independent of score. Add a test-only scoring rule instead.
+    inside("tee", "-a", "/etc/rspamd/rspamd.local.lua", input="""
+rspamd_config:register_symbol({
+    name = 'MAILTAINER_CI_SPAM',
+    score = 30.0,
+    callback = function(task)
+        local scenario = task:get_header('X-Mailtainer-CI')
+        -- Reproduce the DMARC module's decision without depending on public DNS.
+        if scenario == 'dmarc-reject' then
+            task:set_pre_result('reject', 'Action set by DMARC', 'dmarc', nil, nil, 'least')
+        end
+        return scenario == 'high-score'
+    end,
+})
+""")
+    inside("service", "rspamd", "restart")
+    for _ in range(15):
+        if inside("rspamc", "-h", "127.0.0.1:11334", "stat", check=False).returncode == 0:
+            break
+        time.sleep(2)
+    else:
+        raise RuntimeError("Rspamd not ready after loading CI scoring rule")
+
+    message = email.message.EmailMessage()
+    message["From"] = "sender@external.invalid"
+    message["To"] = ALIAS
+    message["X-Mailtainer-CI"] = "high-score"
+    message.set_content("Synthetic high-score delivery test.")
+    for prefix in ("", "[SPAM] "):
+        subject = f"Spam CI {uuid.uuid4()}"
+        del message["Subject"]
+        message["Subject"] = prefix + subject
+        with smtplib.SMTP("127.0.0.1", port(25), local_hostname="client.ci.invalid", timeout=200) as smtp:
+            smtp.send_message(message)
+        wait_mail(subject, expect_spam=True)
+
+    message.replace_header("X-Mailtainer-CI", "dmarc-reject")
+    with smtplib.SMTP("127.0.0.1", port(25), local_hostname="client.ci.invalid", timeout=200) as smtp:
+        try:
+            smtp.send_message(message)
+        except smtplib.SMTPDataError as error:
+            reply = error.smtp_error
+            expect(error.smtp_code == 554 and reply.startswith(
+                b"5.7.1 DMARC policy rejection: no aligned SPF or DKIM pass for the From domain "),
+                f"DMARC rejection identifies authentication failure: {reply!r}")
+            expect(re.search(rb" mx=mx\.ci\.invalid ip=[0-9a-fA-F:.]+ "
+                             rb"(?:peer=[\w.-]+|helo=client\.ci\.invalid) qid=[A-Za-z0-9]+$", reply)
+                   and len(reply) <= 506, f"DMARC reply identifies both servers and queue: {reply!r}")
+        else:
+            raise AssertionError("SMTP accepted a forced DMARC rejection")
 
 
 def expect_rejected(subject, body, attachment=None, antivirus=False):
@@ -251,11 +317,16 @@ def main():
                 time.sleep(2)
             else:
                 raise RuntimeError("CloudTool did not apply the corrected configuration")
-            expect("enabled = false" in inside("cat", "/etc/rspamd/local.d/greylist.conf").stdout
+            greylist = inside("cat", "/etc/rspamd/local.d/greylist.conf").stdout
+            expect('Temporarily deferred by greylisting; please retry later' in greylist,
+                   "greylisting reply explains the deferral and requests a retry")
+            expect("enabled = false" in greylist
                    and "greylist = null" in inside("cat", "/etc/rspamd/local.d/actions.conf").stdout,
                    "greylisting disabled by default even when spam filtering is enabled")
-            expect("reject = 15.0" in inside("cat", "/etc/rspamd/local.d/actions.conf").stdout,
-                   "enabled spam filter rendered")
+            actions = inside("cat", "/etc/rspamd/local.d/actions.conf").stdout.splitlines()
+            expect("reject = null;" in actions and "add_header = 6.0;" in actions,
+                   "spam scores only trigger a header")
+            check_spam_delivery()
             expect_rejected("GTUBE", GTUBE)
 
             inside("redis-cli", "SET", "mailtainer:ci:persistence", "test")
