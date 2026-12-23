@@ -21,12 +21,11 @@ class TSpamFilter
         $config->enabled = self::boolean($value, 'enabled', true, $at);
         $config->greylisting = self::boolean($value, 'greylisting', false, $at);
         $config->autoLearn = self::boolean($value, 'auto_learn', true, $at);
-        $names = [];
         $ips = [];
         foreach (self::listing($value, 'trusted_relays', $at) as $i => $entry) {
             $key = "$at.trusted_relays[$i]";
             $entry = self::mapping($entry, ['name', 'ip', 'check_original_sender_ip'], $key);
-            $name = self::hostname($entry['name'] ?? null, "$key.name");
+            $name = isset($entry['name']) ? self::hostname($entry['name'], "$key.name") : null;
             $ip = $entry['ip'] ?? null;
             if (!is_string($ip) || filter_var($ip, FILTER_VALIDATE_IP) === false) {
                 throw new InvalidArgumentException("$key.ip: expected one IPv4 or IPv6 address; value=" . self::describeValue($ip));
@@ -37,10 +36,10 @@ class TSpamFilter
             ) {
                 throw new InvalidArgumentException("$key.ip: loopback/unspecified IP is not a trusted relay; value=$ip");
             }
-            if (isset($ips[$ip]) || isset($names[$name])) {
-                throw new InvalidArgumentException("$key: duplicate relay name or IP; name=$name ip=$ip");
+            if (isset($ips[$ip])) {
+                throw new InvalidArgumentException("$key: duplicate relay IP; ip=$ip");
             }
-            $ips[$ip] = $names[$name] = true;
+            $ips[$ip] = true;
             $config->trustedRelays[] = [
                 'name' => $name,
                 'ip' => $ip,
@@ -51,6 +50,7 @@ class TSpamFilter
         $names = [];
         $users = [];
         $domains = [];
+        $senders = [];
         foreach (self::listing($value, 'exceptions', $at) as $i => $entry) {
             $key = "$at.exceptions[$i]";
             $entry = self::mapping($entry, ['name', 'match', 'disable_checks', 'score_adjustment'], $key);
@@ -64,7 +64,7 @@ class TSpamFilter
             $names[strtolower($name)] = true;
             $match = self::mapping(
                 $entry['match'] ?? null,
-                ['smtp_user', 'sender_domain', 'dmarc'],
+                ['smtp_user', 'sender_email', 'sender_domain', 'dmarc'],
                 "$key.match"
             );
 
@@ -102,7 +102,27 @@ class TSpamFilter
                 continue;
             }
 
-            // Ein frei gesetzter From-Header alleine begründet niemals Vertrauen.
+            // Nur die Spam-Markierung ausnehmen. From belegt keine Identität.
+            if (array_key_exists('sender_email', $match)) {
+                $sender = $match['sender_email'];
+                if (count($match) !== 1 || !is_string($sender)
+                    || !filter_var($sender, FILTER_VALIDATE_EMAIL)
+                    || !preg_match('/^[a-zA-Z0-9._%+!-]+@[a-zA-Z0-9.-]+$/D', $sender)
+                    || array_key_exists('disable_checks', $entry)
+                    || array_key_exists('score_adjustment', $entry)
+                ) {
+                    throw new InvalidArgumentException("$key.match: expected one exact sender_email only");
+                }
+                $sender = strtolower($sender);
+                if (isset($senders[$sender])) {
+                    throw new InvalidArgumentException("$key.match.sender_email: duplicate address");
+                }
+                $senders[$sender] = true;
+                $config->exceptions[] = ['name' => $name, 'sender_email' => $sender];
+                continue;
+            }
+
+            // Domainweite Rabatte erfordern weiterhin einen DMARC-Pass.
             $domain = self::hostname($match['sender_domain'] ?? null, "$key.match.sender_domain");
             if (count($match) !== 2 || ($match['dmarc'] ?? null) !== 'pass'
                 || array_key_exists('disable_checks', $entry)
