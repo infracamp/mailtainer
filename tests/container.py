@@ -65,7 +65,17 @@ accounts:
 spam_filter:
   enabled: {flag}
   auto_learn: false
+  trusted_relays:
+    - ip: 192.0.2.10
   exceptions:
+    - name: ci-device
+      match:
+        sender_email: device+42@external.invalid
+    - name: ci-partner
+      match:
+        sender_domain: partner.invalid
+        dmarc: pass
+      score_adjustment: -3
     - name: ci-user
       match:
         smtp_user: {ACCOUNT}
@@ -133,47 +143,43 @@ def wait_mail(subject, *, expect_spam=False):
             imap.select("INBOX", readonly=True)
             result, data = imap.search(None, "SUBJECT", f'"{subject}"')
             if result == "OK" and data[0]:
-                if expect_spam:
-                    status, headers = imap.fetch(
-                        data[0].split()[-1], "(BODY.PEEK[HEADER.FIELDS (Subject X-Spam)])")
-                    expect(status == "OK", "fetch spam headers")
-                    parsed = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(
-                        headers[0][1])
-                    expect(parsed.get_all("Subject") == [f"[SPAM] {subject}"],
-                           "spam subject has exactly one prefix")
-                    expect(parsed.get("X-Spam", "").lower() == "yes",
-                           "high-score mail delivered with X-Spam: Yes")
+                status, headers = imap.fetch(
+                    data[0].split()[-1], "(BODY.PEEK[HEADER.FIELDS (Subject X-Spam)])")
+                expect(status == "OK", "fetch delivery headers")
+                parsed = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(
+                    headers[0][1])
+                expected_subject = f"[SPAM] {subject}" if expect_spam else subject
+                expect(parsed.get_all("Subject") == [expected_subject],
+                       f"expected subject {expected_subject!r}, got {parsed.get_all('Subject')!r}")
+                flags = parsed.get_all("X-Spam", [])
+                expect(flags == (["Yes"] if expect_spam else []),
+                       f"expected spam={expect_spam}, got X-Spam headers {flags!r}")
                 return
         time.sleep(2)
     raise AssertionError(f"LMTP/IMAP delivery failed: alias={ALIAS}, subject={subject}")
 
 
-def check_spam_delivery():
-    # GTUBE forces a reject independent of score. Add a test-only scoring rule instead.
-    inside("tee", "-a", "/etc/rspamd/rspamd.local.lua", input="""
-rspamd_config:register_symbol({
-    name = 'MAILTAINER_CI_SPAM',
-    score = 30.0,
-    callback = function(task)
-        local scenario = task:get_header('X-Mailtainer-CI')
-        -- Reproduce the DMARC module's decision without depending on public DNS.
-        if scenario == 'dmarc-reject' then
-            task:set_pre_result('reject', 'Action set by DMARC', 'dmarc', nil, nil, 'least')
-        end
-        return scenario == 'high-score'
-    end,
-})
+def install_filter_fixtures():
+    # CloudTool renders these test-only rules with the next account update.
+    root = "/opt/etc/rspamd/local.d/"
+    inside("tee", "-a", root + "regexp.conf", input="""
+MAILTAINER_CI_SPAM {
+    re = 'X-Mailtainer-CI=/^(high-score|dmarc-reject)$/H';
+    score = 30.0;
+}
 """)
-    inside("service", "rspamd", "restart")
-    for _ in range(15):
-        if inside("rspamc", "-h", "127.0.0.1:11334", "stat", check=False).returncode == 0:
-            break
-        time.sleep(2)
-    else:
-        raise RuntimeError("Rspamd not ready after loading CI scoring rule")
+    inside("tee", "-a", root + "settings.conf.php", input="""
+ci_dmarc {
+    header = { X-Mailtainer-CI = "dmarc-reject"; }
+    symbols = ["DMARC_POLICY_REJECT"];
+    apply { actions { reject = 15.0; } }
+}
+""")
 
+
+def check_spam_delivery():
     message = email.message.EmailMessage()
-    message["From"] = "sender@external.invalid"
+    message["From"] = "device+43@external.invalid"
     message["To"] = ALIAS
     message["X-Mailtainer-CI"] = "high-score"
     message.set_content("Synthetic high-score delivery test.")
@@ -185,6 +191,14 @@ rspamd_config:register_symbol({
             smtp.send_message(message)
         wait_mail(subject, expect_spam=True)
 
+    # Keep the envelope sender unchanged to exercise the MIME From selector.
+    message.replace_header("From", "Device <Device+42@external.invalid>")
+    subject = f"Exempt CI {uuid.uuid4()}"
+    message.replace_header("Subject", subject)
+    with smtplib.SMTP("127.0.0.1", port(25), local_hostname="client.ci.invalid", timeout=200) as smtp:
+        smtp.send_message(message, from_addr="sender@external.invalid")
+    wait_mail(subject)
+
     message.replace_header("X-Mailtainer-CI", "dmarc-reject")
     with smtplib.SMTP("127.0.0.1", port(25), local_hostname="client.ci.invalid", timeout=200) as smtp:
         try:
@@ -192,13 +206,23 @@ rspamd_config:register_symbol({
         except smtplib.SMTPDataError as error:
             reply = error.smtp_error
             expect(error.smtp_code == 554 and reply.startswith(
-                b"5.7.1 DMARC policy rejection: no aligned SPF or DKIM pass for the From domain "),
+                b"5.7.1 DMARC policy violation. Neither SPF nor DKIM passed with domain alignment. "),
                 f"DMARC rejection identifies authentication failure: {reply!r}")
             expect(re.search(rb" mx=mx\.ci\.invalid ip=[0-9a-fA-F:.]+ "
-                             rb"(?:peer=[\w.-]+|helo=client\.ci\.invalid) qid=[A-Za-z0-9]+$", reply)
-                   and len(reply) <= 506, f"DMARC reply identifies both servers and queue: {reply!r}")
+                             rb"qid=[A-Za-z0-9]+$", reply)
+                   and len(reply) <= 506, f"DMARC reply identifies MX, source IP and queue: {reply!r}")
         else:
             raise AssertionError("SMTP accepted a forced DMARC rejection")
+
+        message.add_attachment(EICAR.encode("ascii"), maintype="application",
+                               subtype="octet-stream", filename="antivirus-test.txt")
+        try:
+            smtp.send_message(message)
+        except smtplib.SMTPDataError as error:
+            expect(error.smtp_code == 554 and b"Malware detected" in error.smtp_error,
+                   f"malware takes precedence over DMARC: {error.smtp_error!r}")
+        else:
+            raise AssertionError("SMTP accepted malware during a DMARC rejection")
 
 
 def expect_rejected(subject, body, attachment=None, antivirus=False):
@@ -308,6 +332,7 @@ def main():
             expect(applied() == digest,
                    "invalid config not recorded as applied")
 
+            install_filter_fixtures()
             write_config(fixture, config(enabled=True))
             deadline = time.monotonic() + 180
             while time.monotonic() < deadline:
@@ -326,6 +351,8 @@ def main():
             actions = inside("cat", "/etc/rspamd/local.d/actions.conf").stdout.splitlines()
             expect("reject = null;" in actions and "add_header = 6.0;" in actions,
                    "spam scores only trigger a header")
+            relay = inside("rspamadm", "configdump", "external_relay").stdout
+            expect("192.0.2.10" in relay and "ip_map" in relay, "native IP relay map loaded")
             check_spam_delivery()
             expect_rejected("GTUBE", GTUBE)
 

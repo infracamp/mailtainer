@@ -78,11 +78,10 @@ ClamAV. SPF hard fails contribute to the score; they are not blanket
 SMTP rejects. Spam scores alone never cause permanent rejection.
 Rspamd enforces published DMARC reject policies. If neither SPF nor DKIM
 passes with alignment to the From domain, a DMARC rejection returns
-`554 5.7.1 DMARC policy rejection: no aligned SPF or DKIM pass for the From domain`
-followed by the receiving server (`mx`), SMTP peer IP (`ip`), peer hostname
-(`peer`) or client-supplied `helo` when available, and Postfix queue ID
-(`qid`) for log lookup. For trusted relays, `source_ip` identifies the original
-sender IP used for authentication checks.
+`554 5.7.1 DMARC policy violation. Neither SPF nor DKIM passed with domain alignment.`
+Rspamd appends the receiving MTA (`mx`), the IP used for authentication
+checks (`ip`) and the Postfix queue ID (`qid`). For trusted relays, use the
+queue ID to look up the directly connected peer in the Postfix log.
 
 | Default | Result |
 |---|---|
@@ -118,7 +117,6 @@ spam_filter:
 
   trusted_relays:
     - ip: 192.0.2.10
-      name: backup-mx.example.net
       check_original_sender_ip: true
 
   exceptions:
@@ -128,6 +126,10 @@ spam_filter:
       disable_checks:
         - spf
         - greylisting
+
+    - name: device
+      match:
+        sender_email: device+42@example.org
 
     - name: business-partner
       match:
@@ -142,16 +144,25 @@ spam_filter:
 | `greylisting: true` | Enable temporary SMTP rejection from score 4 when filtering is enabled. The sending server should retry later. |
 | `auto_learn: false` | Stop automatic learning, retain existing Bayes data |
 | `trusted_relays[].ip` | Exact IPv4/IPv6 address of the SMTP connection, not a header or broad network |
-| `trusted_relays[].name` | Actual DNS hostname in the relay's own Received header |
-| `check_original_sender_ip` | With `true`, use the first source beyond contiguous explicitly trusted relays for SPF/reputation; invalid/missing relay headers keep the connection IP |
+| `trusted_relays[].name` | Optional legacy name. Only the IP grants relay trust. |
+| `check_original_sender_ip` | Include the IP in Rspamd's external relay map (default `true`). |
 | `match.smtp_user` | Exact authenticated SMTP username, never the displayed From address |
 | `disable_checks` | Allow `spf`, `greylisting`, `ip_reputation` (the native RBL group, including some domain DNSBL checks) |
+| `match.sender_email` | Skip spam marking for an exact MIME From address, ignoring case. |
 | `match.sender_domain` | Exact MIME From domain; requires `dmarc: pass` |
 | `score_adjustment` | Negative score in [-10, 0), not an unconditional allow |
 
-One exception per SMTP user or partner domain. Multiple checks can be
+A sender address can be forged. Use `sender_email` only to suppress the
+spam prefix and flag. It grants no relay access and does not override
+DMARC rejections or antivirus checks.
+
+One exception per SMTP user, sender address or partner domain. Multiple checks can be
 disabled in one user exception. Partner discounts require an actual
 DMARC pass and never bypass ClamAV or forced malware rejection.
+
+For a trusted peer, Rspamd walks Received headers until it finds an IP
+outside the relay map. If all IPs match, it uses the final hop. Hostnames
+are not checked. This also applies to authenticated mail from those IPs.
 
 Only trust MX servers you operate and that add their own reliable
 Received header. Preserve the real SMTP peer IP; do not put a shared

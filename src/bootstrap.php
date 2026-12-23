@@ -35,7 +35,6 @@ $cloud->afterRender = static function (): void {
         'postfix/virtual_*' => 'postfix',
         'opendkim/*' => 'opendkim',
         'rspamd/local.d/*' => '_rspamd',
-        'rspamd/rspamd.local.lua.php' => '_rspamd',
     ];
     foreach ($groups as $pattern => $group) {
         foreach (glob("/opt/etc/$pattern") as $templatePath) {
