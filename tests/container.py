@@ -133,16 +133,17 @@ def wait_mail(subject, *, expect_spam=False):
             imap.select("INBOX", readonly=True)
             result, data = imap.search(None, "SUBJECT", f'"{subject}"')
             if result == "OK" and data[0]:
-                if expect_spam:
-                    status, headers = imap.fetch(
-                        data[0].split()[-1], "(BODY.PEEK[HEADER.FIELDS (Subject X-Spam)])")
-                    expect(status == "OK", "fetch spam headers")
-                    parsed = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(
-                        headers[0][1])
-                    expect(parsed.get_all("Subject") == [f"[SPAM] {subject}"],
-                           "spam subject has exactly one prefix")
-                    expect(parsed.get("X-Spam", "").lower() == "yes",
-                           "high-score mail delivered with X-Spam: Yes")
+                status, headers = imap.fetch(
+                    data[0].split()[-1], "(BODY.PEEK[HEADER.FIELDS (Subject X-Spam)])")
+                expect(status == "OK", "fetch delivery headers")
+                parsed = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(
+                    headers[0][1])
+                expected_subject = f"[SPAM] {subject}" if expect_spam else subject
+                expect(parsed.get_all("Subject") == [expected_subject],
+                       f"expected subject {expected_subject!r}, got {parsed.get_all('Subject')!r}")
+                flags = parsed.get_all("X-Spam", [])
+                expect(flags == (["Yes"] if expect_spam else []),
+                       f"expected spam={expect_spam}, got X-Spam headers {flags!r}")
                 return
         time.sleep(2)
     raise AssertionError(f"LMTP/IMAP delivery failed: alias={ALIAS}, subject={subject}")
