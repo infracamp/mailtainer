@@ -121,7 +121,7 @@ def send(subject, body, attachment=None):
         smtp.send_message(message)
 
 
-def wait_mail(subject):
+def wait_mail(subject, *, expect_spam=False):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         with imaplib.IMAP4("127.0.0.1", port(143), timeout=10) as imap:
@@ -130,9 +130,43 @@ def wait_mail(subject):
             imap.select("INBOX", readonly=True)
             result, data = imap.search(None, "SUBJECT", f'"{subject}"')
             if result == "OK" and data[0]:
+                if expect_spam:
+                    status, headers = imap.fetch(data[0].split()[-1], "(BODY.PEEK[HEADER.FIELDS (X-Spam)])")
+                    expect(status == "OK" and b"x-spam: yes" in headers[0][1].lower().splitlines(),
+                           "high-score mail delivered with X-Spam: Yes")
                 return
         time.sleep(2)
     raise AssertionError(f"LMTP/IMAP delivery failed: alias={ALIAS}, subject={subject}")
+
+
+def check_spam_delivery():
+    # GTUBE forces a reject independent of score. Add a test-only scoring rule instead.
+    inside("tee", "-a", "/etc/rspamd/rspamd.local.lua", input="""
+rspamd_config:register_symbol({
+    name = 'MAILTAINER_CI_SPAM',
+    score = 30.0,
+    callback = function(task)
+        return task:get_header('X-Mailtainer-CI') == 'high-score'
+    end,
+})
+""")
+    inside("service", "rspamd", "restart")
+    for _ in range(15):
+        if inside("rspamc", "-h", "127.0.0.1:11334", "stat", check=False).returncode == 0:
+            break
+        time.sleep(2)
+    else:
+        raise RuntimeError("Rspamd not ready after loading CI scoring rule")
+
+    message = email.message.EmailMessage()
+    message["From"] = "sender@external.invalid"
+    message["To"] = ALIAS
+    message["Subject"] = f"Spam CI {uuid.uuid4()}"
+    message["X-Mailtainer-CI"] = "high-score"
+    message.set_content("Synthetic high-score delivery test.")
+    with smtplib.SMTP("127.0.0.1", port(25), local_hostname="client.ci.invalid", timeout=200) as smtp:
+        smtp.send_message(message)
+    wait_mail(str(message["Subject"]), expect_spam=True)
 
 
 def expect_rejected(subject, body, attachment=None, antivirus=False):
@@ -254,8 +288,10 @@ def main():
             expect("enabled = false" in inside("cat", "/etc/rspamd/local.d/greylist.conf").stdout
                    and "greylist = null" in inside("cat", "/etc/rspamd/local.d/actions.conf").stdout,
                    "greylisting disabled by default even when spam filtering is enabled")
-            expect("reject = 15.0" in inside("cat", "/etc/rspamd/local.d/actions.conf").stdout,
-                   "enabled spam filter rendered")
+            actions = inside("cat", "/etc/rspamd/local.d/actions.conf").stdout.splitlines()
+            expect("reject = null;" in actions and "add_header = 6.0;" in actions,
+                   "spam scores only trigger a header")
+            check_spam_delivery()
             expect_rejected("GTUBE", GTUBE)
 
             inside("redis-cli", "SET", "mailtainer:ci:persistence", "test")

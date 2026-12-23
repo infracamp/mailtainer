@@ -75,13 +75,13 @@ The optional `spam_filter` block in the existing account YAML defaults
 to enabled filtering and automatic learning. Greylisting is off by default.
 Rspamd scans mail during SMTP acceptance and sends the full message to
 ClamAV. SPF hard fails contribute to the score; they are not blanket
-SMTP rejects. Rspamd enforces published DMARC reject policies.
+SMTP rejects. Spam scores alone never cause permanent rejection.
+Rspamd enforces published DMARC reject policies.
 
 | Default | Result |
 |---|---|
 | Score ≥ 4 | Temporary rejection only with `greylisting: true` |
-| Score ≥ 6 | Add spam header |
-| Score ≥ 15 | Reject before SMTP acceptance |
+| Score ≥ 6 | Add `X-Spam: Yes` even at scores of 15 or higher |
 | Malware detected | Reject independently of spam score |
 | Virus scanner unavailable | Temporary rejection if otherwise accepted |
 
