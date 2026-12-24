@@ -177,6 +177,27 @@ ci_dmarc {
 """)
 
 
+def check_submission_marking():
+    message = email.message.EmailMessage()
+    message["From"] = ALIAS
+    message["To"] = ALIAS
+    message["X-Mailtainer-CI"] = "high-score"
+    message.set_content("Synthetic high-score submission test.")
+
+    subject = f"Authenticated CI {uuid.uuid4()}"
+    message["Subject"] = subject
+    with smtplib.SMTP("127.0.0.1", port(587), local_hostname="client.ci.invalid", timeout=200) as smtp:
+        smtp.starttls(context=TLS)
+        smtp.login(ACCOUNT, PASSWORD)
+        smtp.send_message(message)
+    wait_mail(subject)
+
+    subject = f"Local CI {uuid.uuid4()}"
+    message.replace_header("Subject", subject)
+    inside("/usr/sbin/sendmail", "-i", "-f", ALIAS, ALIAS, input=message.as_string())
+    wait_mail(subject)
+
+
 def check_spam_delivery():
     message = email.message.EmailMessage()
     message["From"] = "device+43@external.invalid"
@@ -354,6 +375,7 @@ def main():
             relay = inside("rspamadm", "configdump", "external_relay").stdout
             expect("192.0.2.10" in relay and "ip_map" in relay, "native IP relay map loaded")
             check_spam_delivery()
+            check_submission_marking()
             expect_rejected("GTUBE", GTUBE)
 
             inside("redis-cli", "SET", "mailtainer:ci:persistence", "test")
