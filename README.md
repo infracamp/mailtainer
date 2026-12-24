@@ -90,6 +90,11 @@ queue ID to look up the directly connected peer in the Postfix log.
 | Malware detected | Reject independently of spam score |
 | Virus scanner unavailable | Temporary rejection if otherwise accepted |
 
+Authenticated SMTP submissions and local loopback mail are exempt from
+spam marking at any score. Mailtainer leaves the subject unchanged and
+does not add `X-Spam: Yes`. The visible From address does not establish
+whether a message was submitted locally or authenticated.
+
 Each message gets a fresh ClamAV scan, including when spam filtering is off.
 Two 30-second scan attempts fit within Rspamd's 90-second task timeout.
 When greylisting defers a message, the SMTP reply names greylisting and asks

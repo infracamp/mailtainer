@@ -6,6 +6,7 @@ so Mailtainer needs no extra PHP mail libraries for end-to-end testing.
 The configuration unit tests in unit.php exercise the PHP classes directly.
 """
 
+import base64
 import email.message
 import email.parser
 import email.policy
@@ -20,6 +21,8 @@ import subprocess
 import tempfile
 import time
 import uuid
+
+import dkim
 
 TLS = ssl.create_default_context()
 NAME = "mailtainer-ci"
@@ -143,18 +146,17 @@ def wait_mail(subject, *, expect_spam=False):
             imap.select("INBOX", readonly=True)
             result, data = imap.search(None, "SUBJECT", f'"{subject}"')
             if result == "OK" and data[0]:
-                status, headers = imap.fetch(
-                    data[0].split()[-1], "(BODY.PEEK[HEADER.FIELDS (Subject X-Spam)])")
-                expect(status == "OK", "fetch delivery headers")
-                parsed = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(
-                    headers[0][1])
+                status, data = imap.fetch(data[0].split()[-1], "(BODY.PEEK[])")
+                expect(status == "OK", "fetch complete delivered message")
+                raw = data[0][1]
+                parsed = email.parser.BytesHeaderParser(policy=email.policy.default).parsebytes(raw)
                 expected_subject = f"[SPAM] {subject}" if expect_spam else subject
                 expect(parsed.get_all("Subject") == [expected_subject],
                        f"expected subject {expected_subject!r}, got {parsed.get_all('Subject')!r}")
                 flags = parsed.get_all("X-Spam", [])
                 expect(flags == (["Yes"] if expect_spam else []),
                        f"expected spam={expect_spam}, got X-Spam headers {flags!r}")
-                return
+                return raw
         time.sleep(2)
     raise AssertionError(f"LMTP/IMAP delivery failed: alias={ALIAS}, subject={subject}")
 
@@ -175,6 +177,40 @@ ci_dmarc {
     apply { actions { reject = 15.0; } }
 }
 """)
+
+
+def verify_submission(raw, public_key):
+    # Resolve only the expected signing domain and selector, without public DNS.
+    def lookup(name, timeout=5):
+        if name.lower().rstrip(b".") == b"mail._domainkey.ci.invalid":
+            return b"v=DKIM1; k=rsa; p=" + base64.b64encode(public_key)
+        return None
+
+    expect(dkim.verify(raw, dnsfunc=lookup),
+           "valid DKIM signature on authenticated submission (d=ci.invalid, s=mail)")
+    expect(not dkim.verify(raw + b"Changed body\r\n", dnsfunc=lookup),
+           "DKIM verification rejects a modified body")
+
+
+def check_submission_marking(public_key):
+    message = email.message.EmailMessage()
+    message["From"] = ALIAS
+    message["To"] = ALIAS
+    message["X-Mailtainer-CI"] = "high-score"
+    message.set_content("Synthetic high-score submission test.")
+
+    subject = f"Authenticated CI {uuid.uuid4()}"
+    message["Subject"] = subject
+    with smtplib.SMTP("127.0.0.1", port(587), local_hostname="client.ci.invalid", timeout=200) as smtp:
+        smtp.starttls(context=TLS)
+        smtp.login(ACCOUNT, PASSWORD)
+        smtp.send_message(message)
+    verify_submission(wait_mail(subject), public_key)
+
+    subject = f"Local CI {uuid.uuid4()}"
+    message.replace_header("Subject", subject)
+    inside("/usr/sbin/sendmail", "-i", "-f", ALIAS, ALIAS, input=message.as_string())
+    wait_mail(subject)
 
 
 def check_spam_delivery():
@@ -295,6 +331,10 @@ def main():
                         "-subj", "/CN=mx.ci.invalid", "-addext", "subjectAltName=IP:127.0.0.1",
                         "-keyout", str(certs / "privkey.pem"), "-out", str(cert)], check=True)
         TLS.load_verify_locations(cafile=str(cert))
+        key = root / "dkim.private"
+        subprocess.run(["openssl", "genrsa", "-out", str(key), "2048"], check=True)
+        public_key = subprocess.check_output(
+            ["openssl", "rsa", "-in", str(key), "-pubout", "-outform", "DER"])
         fixture = root / "mailtainer-cfg.yml"
         write_config(fixture, config())
         try:
@@ -302,7 +342,8 @@ def main():
                    "-p", "127.0.0.1::25", "-p", "127.0.0.1::143", "-p", "127.0.0.1::587",
                    "-v", f"{root}:/data",
                    "-e", "MAILNAME=mx.ci.invalid", "-e", "CONFIG_FILE=/data/mailtainer-cfg.yml",
-                   "-e", "ENABLE_LETSENCRYPT=0", "-e", "ENABLE_DKIM=0",
+                   "-e", "ENABLE_LETSENCRYPT=0", "-e", "ENABLE_DKIM=1",
+                   "-e", "DKIM_PRIVATE_KEY_FILE=/data/dkim.private", "-e", "DKIM_SELECTOR=mail",
                    "-e", "VALIDATION_ERROR=ignore", "-e", "MAILTAINER_RENDER_DEBUG=1",
                    "mailtainer:test")
             wait_ready()
@@ -354,6 +395,7 @@ def main():
             relay = inside("rspamadm", "configdump", "external_relay").stdout
             expect("192.0.2.10" in relay and "ip_map" in relay, "native IP relay map loaded")
             check_spam_delivery()
+            check_submission_marking(public_key)
             expect_rejected("GTUBE", GTUBE)
 
             inside("redis-cli", "SET", "mailtainer:ci:persistence", "test")
