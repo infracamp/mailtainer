@@ -22,4 +22,8 @@ jobs:
         run: docker run --rm --entrypoint php mailtainer:test /opt/tests/unit.php
 
       - name: Test production entrypoint, configuration and mail delivery
-        run: python3 tests/container.py
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mailtainer-tests"
+          source "$RUNNER_TEMP/mailtainer-tests/bin/activate"
+          python3 -m pip install dkimpy==1.1.8
+          python3 tests/container.py

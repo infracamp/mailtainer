@@ -1,3 +1,16 @@
+# Match submission metadata, never a sender-supplied header.
+MAILTAINER_AUTHENTICATED {
+    type = "user";
+    regexp = true;
+    map = { url = "static"; data = ["/^.+$/"]; }
+    score = 0.0;
+}
+MAILTAINER_LOOPBACK {
+    type = "ip";
+    map = { url = "static"; data = ["127.0.0.0/8", "::1/128"]; }
+    score = 0.0;
+}
+
 <?php
 $filter = \Phore\CloudTool\CloudToolTemplate::Get()->getEnvironment()['config']->getSpamFilter();
 $senders = array_column($filter->exceptions, 'sender_email');
